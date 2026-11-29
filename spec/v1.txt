@@ -1,0 +1,715 @@
+# cargo-deploy — V1 Specification
+
+## Overview
+
+cargo-deploy is a Cargo custom subcommand for building and installing
+Rust binaries across multiple machines on a private network.
+
+It should allow a developer to run `cargo deploy` from any Rust project
+and have its binaries compiled and installed on configured machines
+without manually synchronizing source code or invoking remote builds.
+
+The tool should require no remote daemon, agent, or central server.
+All remote operations should use existing SSH infrastructure.
+
+## Design goals
+
+- Minimal configuration.
+- No required per-project configuration.
+- Build once per configured builder, not once per destination.
+- Execute independent builds concurrently.
+- Preserve Cargo's incremental build and dependency caches.
+- Support deployment of uncommitted local changes.
+- Support heterogeneous operating systems and architectures.
+- Install binaries atomically.
+- Provide clear, concise terminal output.
+- Prefer existing system utilities over reimplementing protocols.
+
+## Implementation
+
+- Language: Rust.
+- Package name: cargo-deploy.
+- Executable name: cargo-deploy.
+- Invocation: cargo deploy.
+- Use the latest stable Rust edition.
+- Use standard threads for concurrency unless there is a compelling
+  reason to introduce an asynchronous runtime.
+- Invoke external programs using std::process::Command.
+- Do not implement an SSH client.
+
+Cargo passes the subcommand name as an additional argument when
+invoking an external subcommand. Handle this correctly while also
+allowing cargo-deploy to be invoked directly.
+
+Use the CARGO environment variable when invoking Cargo locally,
+falling back to `cargo` if it is not defined.
+
+## Suggested dependencies
+
+- clap: command-line argument parsing.
+- serde: configuration deserialization.
+- toml: configuration parsing.
+- cargo_metadata: project discovery and build artifact parsing.
+- anyhow: error handling and context.
+- dirs: home and configuration directory discovery.
+- indicatif: concurrent progress reporting.
+
+Avoid unnecessary dependencies.
+
+## Global configuration
+
+The configuration file is located at:
+
+    $XDG_CONFIG_HOME/cargo-deploy/config.toml
+
+If XDG_CONFIG_HOME is not defined, use:
+
+    ~/.config/cargo-deploy/config.toml
+
+Use this convention on both Linux and macOS.
+
+No project-specific configuration is required or supported in V1.
+
+Example configuration:
+
+    [defaults]
+    install-dir = "~/.local/bin"
+    build-dir = "~/.cache/cargo-deploy"
+    profile = "release"
+    locked = true
+
+    [builders.linux-x86]
+    host = "hydra"
+    target = "x86_64-unknown-linux-gnu"
+
+    [builders.linux-arm]
+    host = "pi"
+    target = "aarch64-unknown-linux-gnu"
+
+    [builders.macos-arm]
+    host = "m4"
+    target = "aarch64-apple-darwin"
+
+    [hosts.hydra]
+    builder = "linux-x86"
+
+    [hosts.cthulhu]
+    builder = "linux-x86"
+
+    [hosts.pi]
+    builder = "linux-arm"
+
+    [hosts.m4]
+    builder = "macos-arm"
+
+    [hosts.m1]
+    builder = "macos-arm"
+
+    [groups]
+    linux = ["hydra", "cthulhu", "pi"]
+    macos = ["m4", "m1"]
+    desktop = ["hydra", "cthulhu", "m4", "m1"]
+
+## Configuration schema
+
+### defaults
+
+Optional global defaults.
+
+    install-dir: string
+        Default destination directory.
+        Default: ~/.local/bin
+
+    build-dir: string
+        Persistent build directory on builders.
+        Default: ~/.cache/cargo-deploy
+
+    profile: string
+        Cargo build profile.
+        Default: release
+
+    locked: boolean
+        Pass --locked to Cargo.
+        Default: true
+
+### builders
+
+A map of named build configurations.
+
+    host: string
+        SSH hostname or alias.
+        The special value "local" indicates a local build.
+
+    target: string, optional
+        Rust target triple.
+        If omitted, use the builder's native target.
+
+    build-dir: string, optional
+        Override the default build directory.
+
+    command: array of strings, optional
+        Override the build command.
+        Default: ["cargo", "build"]
+
+        For example:
+
+            command = ["cargo", "zigbuild"]
+
+        This permits alternative build tools without requiring
+        cargo-deploy to implement cross-compilation itself.
+
+### hosts
+
+A map of named deployment destinations.
+
+    builder: string
+        Name of the builder responsible for producing binaries
+        for this host.
+
+    host: string, optional
+        SSH hostname or alias.
+        Defaults to the name of the host configuration entry.
+        The special value "local" indicates a local installation.
+
+    install-dir: string, optional
+        Override the default installation directory.
+
+### groups
+
+An optional map of named lists of deployment hosts.
+
+Groups must reference configured hosts.
+
+Nested groups are not supported in V1.
+
+## Configuration validation
+
+Validate the entire configuration before performing any operations.
+
+Reject:
+
+- Hosts referencing nonexistent builders.
+- Groups referencing nonexistent hosts.
+- Empty build commands.
+- Unknown configuration fields.
+- Invalid or empty host names.
+- Empty installation or build directory paths.
+
+Report configuration errors with useful context.
+
+Do not silently fall back to defaults when an explicitly provided
+configuration file is malformed.
+
+## Command-line interface
+
+    cargo deploy [OPTIONS]
+
+By default, deploy all selected package binaries to every configured
+host.
+
+Supported options:
+
+    --host <NAME>
+        Select a deployment host. May be repeated.
+
+    --group <NAME>
+        Select a group of deployment hosts. May be repeated.
+
+    -p, --package <SPEC>
+        Select a Cargo workspace package.
+
+    --bin <NAME>
+        Select a binary target. May be repeated.
+
+    --features <FEATURES>
+        Forward feature selection to Cargo.
+
+    --all-features
+        Enable all Cargo features.
+
+    --no-default-features
+        Disable default Cargo features.
+
+    --profile <PROFILE>
+        Override the configured build profile.
+
+    --locked
+        Require an unchanged Cargo.lock.
+
+    --unlocked
+        Disable the configured --locked behavior.
+
+    --manifest-path <PATH>
+        Specify the Cargo manifest to deploy.
+
+    --config <PATH>
+        Override the global configuration file location.
+
+    --dry-run
+        Display the deployment plan without modifying anything
+        or connecting to remote hosts.
+
+    --list-hosts
+        Display configured hosts and their assigned builders.
+
+    --list-builders
+        Display configured builders.
+
+    --check
+        Verify configuration, connectivity, and prerequisites.
+
+    -v, --verbose
+        Display external commands and detailed build output.
+
+    -h, --help
+        Display help.
+
+    -V, --version
+        Display version information.
+
+When multiple hosts and groups are specified, use their union.
+Deduplicate selected hosts.
+
+Reject unknown host or group names before beginning deployment.
+
+## Project discovery
+
+Use cargo_metadata to discover:
+
+- Workspace root.
+- Selected package.
+- Package name and version.
+- Available binary targets.
+- Cargo manifest location.
+- Workspace membership.
+- Local path dependencies.
+
+Follow normal Cargo package selection semantics where practical.
+
+For an ambiguous virtual workspace, require --package rather than
+silently choosing a package.
+
+Reject projects that contain no selected binary targets.
+
+By default, deploy all eligible binary targets in the selected package.
+
+Respect required-features on binary targets.
+
+## Deployment planning
+
+Construct a complete deployment plan before executing any operations.
+
+1. Discover the Cargo project.
+2. Resolve the selected package and binaries.
+3. Resolve selected deployment hosts.
+4. Group hosts by their configured builder.
+5. Construct one build job per unique builder.
+6. Associate each build job with its deployment destinations.
+
+Do not infer binary compatibility solely from the target triple.
+
+Two builders with the same target triple remain independent builders.
+The user is responsible for assigning compatible hosts to each builder.
+
+Example:
+
+    hydra    -> linux-x86
+    cthulhu  -> linux-x86
+    pi       -> linux-arm
+    m4       -> macos-arm
+    m1       -> macos-arm
+
+This results in three concurrent builds and five installations.
+
+## Source synchronization
+
+For remote builders, synchronize the local workspace source using rsync.
+
+Synchronize the current working tree, including uncommitted changes.
+
+Do not require:
+
+- A Git repository.
+- A clean working tree.
+- A Git commit.
+- Pushing changes to a remote repository.
+
+Synchronize the entire workspace rather than only the selected package,
+since packages may depend on other workspace members.
+
+Use persistent, project-specific directories under the configured
+remote build directory.
+
+For example:
+
+    ~/.cache/cargo-deploy/nvimupdate-<project-id>/source/
+    ~/.cache/cargo-deploy/nvimupdate-<project-id>/target/
+
+The project identifier should be deterministic and distinguish projects
+with identical names. A hash of the canonical local workspace path
+is sufficient for V1.
+
+Use rsync with deletion enabled so removed local source files do not
+remain on remote builders.
+
+Exclude:
+
+- Cargo target directories.
+- .git directories.
+- cargo-deploy's own temporary files.
+
+Do not delete or synchronize over the persistent build cache.
+
+Set CARGO_TARGET_DIR explicitly to the persistent target directory.
+
+Do not blindly synchronize secrets, environment files, or arbitrary
+ignored files. Respect repository ignore rules where practical while
+ensuring required build inputs are included.
+
+Detect local path dependencies outside the synchronized workspace and
+report them as unsupported in V1.
+
+Projects requiring Git metadata during compilation are not guaranteed
+to work in V1.
+
+## Local builders
+
+When a builder has host = "local":
+
+- Do not invoke SSH.
+- Do not synchronize source files.
+- Build directly from the local workspace.
+- Preserve the existing local Cargo build cache.
+
+Do not attempt automatic hostname-based local builder detection in V1.
+
+## Building
+
+For each unique builder, execute the configured build command with
+the appropriate arguments.
+
+Conceptually:
+
+    cargo build \
+        --profile release \
+        --target <target> \
+        --package <package> \
+        --message-format=json-render-diagnostics
+
+Forward selected binary targets, features, and locking options.
+
+Only pass --target if the builder has an explicitly configured target.
+
+Use Cargo's JSON compiler-artifact messages to discover the actual
+executable paths.
+
+Do not construct artifact paths by assuming:
+
+    target/<target>/release/<binary>
+
+This assumption is not valid for every Cargo configuration.
+
+Only collect executable artifacts belonging to the selected package
+and selected binary targets.
+
+Do not deploy build scripts, examples, tests, or dependency binaries.
+
+For remote builds, ensure Cargo is available in the remote shell.
+Account for noninteractive SSH sessions having a different PATH.
+
+Capture build diagnostics and retain them for reporting on failure.
+
+## Concurrency
+
+Execute independent builder jobs concurrently.
+
+Use one worker thread per selected builder.
+
+Each worker performs:
+
+1. Source synchronization, if required.
+2. Compilation.
+3. Artifact discovery.
+4. Artifact retrieval, if required.
+5. Distribution to associated deployment hosts.
+
+A worker may begin distributing its artifacts as soon as its build
+completes. It does not need to wait for other builders.
+
+Deploy to multiple destinations concurrently where practical.
+
+Avoid unbounded thread creation.
+
+Ensure concurrent cargo-deploy invocations cannot modify the same
+persistent remote source directory while another build is using it.
+
+Use an appropriate per-project remote locking mechanism.
+
+## Artifact distribution
+
+Use the initiating machine as the distribution coordinator.
+
+For remote builders:
+
+1. Retrieve compiled executables into a local temporary directory.
+2. Distribute those executables to the assigned deployment hosts.
+
+This avoids requiring builders to have SSH credentials for every
+other deployment destination.
+
+If a builder is also a deployment destination, a direct remote
+installation is permitted as an optimization.
+
+Use existing SSH configuration, including:
+
+- Host aliases.
+- Identity files.
+- ProxyJump.
+- SSH agents.
+- ControlMaster multiplexing.
+
+Do not manage SSH credentials or passwords.
+
+Use noninteractive SSH operations and fail clearly when authentication
+cannot be completed.
+
+## Atomic installation
+
+Never copy directly over an installed executable.
+
+For each binary:
+
+1. Ensure the destination directory exists.
+2. Transfer the binary to a unique temporary filename in that
+   destination directory.
+3. Set executable permissions.
+4. Rename the temporary file over the final destination.
+
+The temporary file and destination must reside on the same filesystem
+so the final rename is atomic.
+
+For example:
+
+    ~/.local/bin/.nvimupdate.deploy-<unique-id>
+    ~/.local/bin/nvimupdate
+
+Clean up temporary files on failure where possible.
+
+Do not remove the previous executable until the replacement has been
+successfully transferred.
+
+Atomicity is per binary, not per deployment or package.
+
+Do not modify Cargo's installation bookkeeping files.
+
+Do not use sudo.
+
+## Remote command safety
+
+Remote commands are interpreted by a shell.
+
+Implement a centralized, tested shell argument quoting function.
+
+Do not concatenate unescaped project names, paths, configuration
+values, or command-line arguments into remote shell commands.
+
+Expand leading ~/ paths against the remote user's home directory,
+not the initiating machine's home directory.
+
+Handle spaces and shell metacharacters in paths correctly.
+
+Use structured process arguments for all local command execution.
+
+## Error handling
+
+A failed builder must not prevent unrelated builders from completing.
+
+A failed deployment destination must not prevent deployment to other
+destinations.
+
+If compilation fails, do not deploy artifacts from that builder.
+
+Wait for all started jobs to complete before returning.
+
+Display a final summary containing:
+
+- Successful builds.
+- Failed builds.
+- Successful installations.
+- Failed installations.
+- Installations skipped because their builder failed.
+- Total elapsed time.
+
+Exit with status zero only if all requested installations succeed.
+
+Exit with a nonzero status if any requested operation fails.
+
+Partial deployment is acceptable and should be clearly reported.
+
+No distributed rollback or transactional deployment is required.
+
+## Terminal output
+
+Use concise, readable terminal output.
+
+Show independent progress for each builder and deployment host.
+
+Example:
+
+    $ cargo deploy
+
+    Deploying nvimupdate v0.2.0
+
+    BUILD  linux-x86   hydra   Finished in 1.2s
+    BUILD  macos-arm   m4      Finished in 2.4s
+    BUILD  linux-arm   pi      Compiling...
+
+    OK     hydra      ~/.local/bin/nvimupdate
+    OK     cthulhu    ~/.local/bin/nvimupdate
+    OK     m4         ~/.local/bin/nvimupdate
+    OK     m1         ~/.local/bin/nvimupdate
+    WAIT   pi
+
+    Deployed 5/5 hosts using 3 builds in 4.8s
+
+Use color when supported, but do not rely exclusively on color to
+communicate status.
+
+Respect NO_COLOR.
+
+When stdout is not a terminal, emit ordinary line-oriented output
+without animated progress indicators.
+
+Display detailed compiler output on failure.
+
+In verbose mode, display commands and build diagnostics as they occur.
+
+## Dry run
+
+The --dry-run option should display:
+
+- Selected project and package.
+- Selected binary targets.
+- Selected deployment hosts.
+- Required builders.
+- Target triples.
+- Source synchronization paths.
+- Build commands.
+- Installation destinations.
+
+It must not connect to remote hosts, synchronize files, compile code,
+or modify installation directories.
+
+## Environment check
+
+The --check option should verify:
+
+- Configuration validity.
+- Availability of required local executables.
+- SSH connectivity to selected remote machines.
+- Availability of rsync on remote builders.
+- Availability of Cargo on builders.
+- Availability of explicitly configured Rust targets.
+- Destination directory accessibility.
+
+Run independent connectivity checks concurrently.
+
+Do not automatically install missing software or Rust targets.
+
+## Testing
+
+Include unit tests for:
+
+- Configuration parsing and default values.
+- Configuration validation.
+- Host and group resolution.
+- Builder deduplication.
+- Deployment plan construction.
+- Cargo argument construction.
+- Cargo artifact message parsing.
+- Remote shell argument quoting.
+- Project identifier generation.
+- Installation path handling.
+- Cargo subcommand argument normalization.
+
+Include integration tests using mock executables for ssh, scp, rsync,
+and cargo.
+
+Test:
+
+- Successful deployment.
+- Concurrent independent builds.
+- Multiple destinations sharing a single builder.
+- Build failure.
+- Partial deployment failure.
+- Atomic replacement.
+- Dry-run behavior.
+- Paths containing spaces and shell metacharacters.
+
+Tests should not require access to real remote machines.
+
+## Documentation
+
+Provide a README containing:
+
+- Project overview.
+- Installation instructions.
+- Prerequisites.
+- Complete example configuration.
+- CLI examples.
+- Builder and host relationship explanation.
+- Native and cross-compilation examples.
+- Troubleshooting common SSH and Cargo PATH issues.
+- Binary compatibility considerations.
+- Known limitations.
+
+Provide an example configuration file in the repository.
+
+Installation should work with:
+
+    cargo install --path .
+
+## Explicitly out of scope for V1
+
+- Per-project deployment configuration.
+- Package registry deployment.
+- Installing from crates.io.
+- Installing from Git URLs.
+- Automatic architecture discovery.
+- Automatic builder selection.
+- Automatic cross-compilation toolchain installation.
+- Remote dependency installation.
+- Privileged installation.
+- Remote agents or daemons.
+- Distributed transactional deployment.
+- Automatic rollback.
+- Deployment history.
+- Binary version tracking.
+- Artifact hashing and deduplication.
+- External workspace path dependency synchronization.
+- Windows remote hosts.
+
+Keep the implementation modular so these features can be introduced
+later without fundamentally changing the configuration or execution
+model.
+
+## Acceptance criteria
+
+Given a configured network containing two x86-64 Linux machines,
+two ARM64 macOS machines, and one ARM64 Linux machine:
+
+    cargo deploy
+
+Should:
+
+- Discover the current Rust project.
+- Synchronize current source code to the required remote builders.
+- Perform exactly three independent builds concurrently.
+- Install the resulting binaries on all five machines.
+- Preserve build caches for subsequent invocations.
+- Safely replace existing installed binaries.
+- Report individual failures without aborting unrelated jobs.
+- Require no manual interaction with remote machines.
+
+A second invocation after a small source change should reuse existing
+compiled dependencies and transfer only changed source files.
