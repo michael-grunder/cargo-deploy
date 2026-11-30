@@ -14,5 +14,8 @@ tempfile = "3"
 toml = "1"
 toml_edit = "0.25"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 serde_json = "1"

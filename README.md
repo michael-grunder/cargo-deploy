@@ -324,16 +324,22 @@ directory.
 
 ### Output and exit status
 
-Progress is printed one line per event, labeled with builder and
-destination names. Terminals get Unicode status symbols (`✓`, `✗`, `↻`),
-colored labels, and section headings: green for success, red for failure,
-yellow for skipped. Labels remain readable without color. `NO_COLOR`
-disables color but keeps symbols. Redirected output and `TERM=dumb` use
-plain ASCII without escape sequences.
+When `stdout` is a capable terminal (and `--verbose` is not set), deployment
+renders one live-updating line per destination in Cargo's style. Each line
+shows right-aligned colored phase verbs (`Connecting`, `Syncing`, `Building`,
+`Retrieving`, `Installing`, `Deployed`, `Skipped`, `Failed`), elapsed time,
+and live Cargo compile progress (`[===>   ] done/total: crates`) parsed from
+`cargo build` as packages compile.
 
-Build failure diagnostics are retained and printed; `--verbose` also
-streams them as they arrive. A failed build skips only its own
-destinations, and a failed installation affects only its destination.
+`NO_COLOR` disables colors while keeping terminal symbols and live updates.
+When `stdout` is redirected, `TERM=dumb`, or `--verbose` is set, output uses
+one line per event labeled with builder and destination names; redirected
+output and `TERM=dumb` stay plain ASCII without escape sequences.
+
+Build failure diagnostics are retained and printed cleanly after live progress
+finishes; `--verbose` also streams commands and diagnostics as they arrive. A
+failed build skips only its own destinations, and a failed installation affects
+only its destination.
 
 The final summary reports elapsed time, successful and failed builds, and
 successful, failed, and skipped destinations. The exit status is nonzero if

@@ -42,6 +42,13 @@ if name == 'cargo':
         sys.exit(0)
     if not args or args[0] not in ('build', 'zigbuild'):
         os.execv(os.environ['REAL_CARGO'], [os.environ['REAL_CARGO']] + args)
+    if os.environ.get('MOCK_CARGO_PROGRESS'):
+        if os.environ.get('CARGO_TERM_PROGRESS_WHEN') != 'always' or not os.environ.get('CARGO_TERM_PROGRESS_WIDTH'):
+            print('missing cargo progress env', file=sys.stderr)
+            sys.exit(99)
+        print('   Compiling dep v0.1.0 (/work/dep)', file=sys.stderr, flush=True)
+        sys.stderr.write('    Building [=========>          ] 2/5: dep, app(bin)                   \r')
+        sys.stderr.flush()
     if os.environ.get('MOCK_BARRIER'):
         base = Path(os.environ['MOCK_BARRIER'])
         release = os.open(base / (host + '-release'), os.O_RDWR)
@@ -53,6 +60,8 @@ if name == 'cargo':
     if host == os.environ.get('FAIL_BUILD'):
         print('controlled compiler diagnostic', file=sys.stderr)
         sys.exit(42)
+    if os.environ.get('MOCK_CARGO_PROGRESS'):
+        print('    Finished `release` profile [optimized] target(s) in 0.10s', file=sys.stderr, flush=True)
     manifest = Path.cwd() / 'Cargo.toml'
     if '--manifest-path' in args:
         manifest = Path(args[args.index('--manifest-path') + 1]).resolve()

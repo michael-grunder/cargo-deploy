@@ -22,6 +22,7 @@ try:
         if not data:
             break
         sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
 finally:
     os.close(master)
 sys.exit(process.wait())

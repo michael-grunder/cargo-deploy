@@ -27,13 +27,13 @@ impl Status {
     }
 }
 
-struct Style {
+pub struct Style {
     unicode: bool,
     color: bool,
 }
 
 impl Style {
-    fn detect(terminal: bool) -> Self {
+    pub fn detect(terminal: bool) -> Self {
         Self::new(
             terminal,
             env::var_os("TERM").as_deref(),
@@ -41,7 +41,7 @@ impl Style {
         )
     }
 
-    fn new(terminal: bool, term: Option<&OsStr>, no_color: bool) -> Self {
+    pub fn new(terminal: bool, term: Option<&OsStr>, no_color: bool) -> Self {
         let supported = terminal && term != Some(OsStr::new("dumb"));
         Self {
             unicode: supported,
@@ -49,7 +49,11 @@ impl Style {
         }
     }
 
-    fn paint(&self, text: &str, color: &str) -> String {
+    pub const fn supports_interactive(&self) -> bool {
+        self.unicode
+    }
+
+    pub fn paint(&self, text: &str, color: &str) -> String {
         if self.color {
             format!("\x1b[{color}m{text}\x1b[0m")
         } else {
@@ -125,6 +129,47 @@ impl Style {
         lines.extend(rows.iter().map(row));
         lines.join("\n")
     }
+}
+
+pub fn terminal_size() -> (usize, Option<usize>) {
+    let (cols, rows) = platform_terminal_size();
+    let width = cols.or_else(|| env_usize("COLUMNS")).unwrap_or(80);
+    let height = rows.or_else(|| env_usize("LINES"));
+    (width, height)
+}
+
+fn env_usize(name: &str) -> Option<usize> {
+    env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&value| value > 0)
+}
+
+#[cfg(unix)]
+fn platform_terminal_size() -> (Option<usize>, Option<usize>) {
+    let mut size: libc::winsize = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: `STDOUT_FILENO` is a valid file descriptor constant,
+    // `TIOCGWINSZ` expects a writable pointer to `libc::winsize`, and
+    // `size` is an initialized stack-local `winsize`.
+    let rc = unsafe {
+        libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &raw mut size)
+    };
+    if rc != 0 {
+        return (None, None);
+    }
+    let cols = (size.ws_col > 0).then(|| usize::from(size.ws_col));
+    let rows = (size.ws_row > 0).then(|| usize::from(size.ws_row));
+    (cols, rows)
+}
+
+#[cfg(not(unix))]
+fn platform_terminal_size() -> (Option<usize>, Option<usize>) {
+    (None, None)
 }
 
 pub fn heading(title: &str) {

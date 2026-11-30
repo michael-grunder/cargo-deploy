@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Interactive TTY deployments now render Cargo-style live-updating progress
+  with one colored line per deploy target across transfer, build, retrieval,
+  and installation phases, including live `cargo build` crate progress bars
+  and counts. Non-TTY output, `TERM=dumb`, and `--verbose` remain
+  line-oriented; `NO_COLOR` disables color.
 - Terminal output now includes Unicode status symbols, consistent colors and
   headings, and separate build/host summary lines. Redirected output and dumb
   terminals remain plain; `NO_COLOR` disables color.

@@ -16,6 +16,7 @@ use crate::{
     output::{self, Status, status},
     plan::{Destination, Job, Plan},
     process,
+    progress::{JobProgress, Reporter},
     project::Project,
     remote::{self, Location, Remote},
     source::Sources,
@@ -68,28 +69,39 @@ pub fn execute(
     verbose: bool,
 ) -> Result<()> {
     let start = Instant::now();
+    let reporter = Reporter::detect(plan, verbose);
     output::heading(&format!(
         "Deploying {} v{}",
         project.package.name, project.package.version
     ));
-    let mut total = Summary::default();
-    thread::scope(|scope| {
-        // Joining lazily would serialize the builder jobs.
-        #[expect(clippy::needless_collect)]
-        let workers: Vec<_> = plan
-            .jobs
-            .iter()
-            .map(|job| {
-                scope.spawn(move || worker(job, project, sources, verbose))
-            })
-            .collect();
-        for (worker, job) in workers.into_iter().zip(&plan.jobs) {
-            total += worker.join().unwrap_or_else(|_| {
-                status(Status::Fail, &job.name, "worker panicked");
-                Summary::build_failed(job)
-            });
-        }
+    let (total, deferred) = reporter.run(plan, |progress| {
+        let mut total = Summary::default();
+        thread::scope(|scope| {
+            // Joining lazily would serialize the builder jobs.
+            #[expect(clippy::needless_collect)]
+            let workers: Vec<_> = plan
+                .jobs
+                .iter()
+                .enumerate()
+                .map(|(job_index, job)| {
+                    let job_progress = progress.job(job_index, job);
+                    scope.spawn(move || {
+                        worker(job, project, sources, verbose, &job_progress)
+                    })
+                })
+                .collect();
+            for (job_index, (worker, job)) in
+                workers.into_iter().zip(&plan.jobs).enumerate()
+            {
+                total += worker.join().unwrap_or_else(|_| {
+                    progress.worker_panicked(job_index, job);
+                    Summary::build_failed(job)
+                });
+            }
+        });
+        total
     });
+    reporter.print_deferred(&deferred);
     output::heading(&format!(
         "Deployment summary ({:.1}s)",
         start.elapsed().as_secs_f64()
@@ -129,58 +141,60 @@ fn worker(
     project: &Project,
     sources: Option<&Sources>,
     verbose: bool,
+    progress: &JobProgress,
 ) -> Summary {
     let start = Instant::now();
-    status(
-        Status::Build,
-        &job.name,
-        &format!("{}: starting", job.location),
-    );
-    for destination in &job.destinations {
-        status(Status::Wait, &destination.name, &job.name);
-    }
-    let (_snapshots, artifacts) = match build(job, project, sources, verbose) {
-        Ok(result) => result,
-        Err(error) => {
-            status(Status::Fail, &job.name, &format!("{error:#}"));
-            for destination in &job.destinations {
-                status(Status::Skip, &destination.name, "builder failed");
+    progress.started();
+    let (_snapshots, artifacts) =
+        match build(job, project, sources, verbose, progress) {
+            Ok(result) => result,
+            Err(error) => {
+                progress.build_failed(&error);
+                return Summary::build_failed(job);
             }
-            return Summary::build_failed(job);
-        }
-    };
-    status(
-        Status::Built,
-        &job.name,
-        &format!("finished in {:.1}s", start.elapsed().as_secs_f64()),
-    );
+        };
+    progress.built(start.elapsed(), INSTALL_FAN_OUT);
     let mut summary = Summary {
         builds_ok: 1,
         ..Summary::default()
     };
-    for destinations in job.destinations.chunks(INSTALL_FAN_OUT) {
+    for (chunk_index, destinations) in
+        job.destinations.chunks(INSTALL_FAN_OUT).enumerate()
+    {
+        let base_index = chunk_index * INSTALL_FAN_OUT;
         thread::scope(|scope| {
             // Spawn the bounded batch before waiting for any installation.
             #[expect(clippy::needless_collect)]
             let workers: Vec<_> = destinations
                 .iter()
-                .map(|destination| {
+                .enumerate()
+                .map(|(offset, destination)| {
                     let artifacts = &artifacts;
+                    let dest_index = base_index + offset;
                     scope.spawn(move || {
-                        install_all(destination, artifacts, verbose)
+                        install_all(
+                            destination,
+                            dest_index,
+                            artifacts,
+                            verbose,
+                            progress,
+                        )
                     })
                 })
                 .collect();
-            for (worker, destination) in workers.into_iter().zip(destinations) {
+            for (offset, (worker, destination)) in
+                workers.into_iter().zip(destinations).enumerate()
+            {
+                let dest_index = base_index + offset;
                 let result = worker.join().unwrap_or_else(|_| {
                     Err(anyhow::anyhow!("installation worker panicked"))
                 });
                 if let Err(error) = result {
                     summary.failed += 1;
-                    status(
-                        Status::Fail,
+                    progress.install_failed(
+                        dest_index,
                         &destination.name,
-                        &format!("{error:#}"),
+                        &error,
                     );
                 } else {
                     summary.installed += 1;
@@ -193,17 +207,21 @@ fn worker(
 
 fn install_all(
     destination: &Destination,
+    dest_index: usize,
     artifacts: &Artifacts,
     verbose: bool,
+    progress: &JobProgress,
 ) -> Result<()> {
-    for (binary, source) in artifacts {
+    let total = artifacts.len();
+    let mut binaries = Vec::with_capacity(total);
+    for (index, (binary, source)) in artifacts.iter().enumerate() {
+        let installed_path = destination.directory.join(binary);
+        progress.installing(dest_index, &installed_path, index + 1, total);
         install::install(destination, binary, source, verbose)?;
-        status(
-            Status::Ok,
-            &destination.name,
-            &destination.directory.join(binary).display().to_string(),
-        );
+        progress.installed_binary(&destination.name, &installed_path);
+        binaries.push(binary.clone());
     }
+    progress.deployed(dest_index, &destination.directory, &binaries);
     Ok(())
 }
 
@@ -215,6 +233,7 @@ fn build(
     project: &Project,
     sources: Option<&Sources>,
     verbose: bool,
+    progress: &JobProgress,
 ) -> Result<(TempDir, Artifacts)> {
     let snapshots = tempfile::Builder::new()
         .prefix(".cargo-deploy-")
@@ -222,7 +241,9 @@ fn build(
         .context("create artifact snapshot directory")?;
     let directory = snapshots.path();
     let artifacts = match &job.location {
-        Location::Local => build_local(job, project, directory, verbose),
+        Location::Local => {
+            build_local(job, project, directory, verbose, progress)
+        }
         Location::Remote(remote) => build_remote(
             job,
             remote,
@@ -230,6 +251,7 @@ fn build(
             sources.context("missing source inventory")?,
             directory,
             verbose,
+            progress,
         ),
     }?;
     Ok((snapshots, artifacts))
@@ -240,10 +262,13 @@ fn build_local(
     project: &Project,
     snapshots: &Path,
     verbose: bool,
+    progress: &JobProgress,
 ) -> Result<Artifacts> {
+    progress.locking_local();
     // Held through snapshotting so an overlapping invocation cannot replace
     // the artifacts between Cargo reporting and copying them.
     let _lock = lock_local(&project.target_dir)?;
+    progress.building();
     let (program, arguments) =
         job.command.split_first().context("empty build command")?;
     let mut command = if program == "cargo" {
@@ -255,13 +280,30 @@ fn build_local(
         .args(arguments)
         .current_dir(&project.root)
         .env("CARGO_TARGET_DIR", &project.target_dir);
-    let artifacts =
-        run_build(job, &mut command, &project.manifest, project, verbose)?;
-    snapshot(artifacts, snapshots, |source, destination| {
-        fs::copy(source, destination)
-            .map(drop)
-            .with_context(|| format!("snapshot artifact {}", source.display()))
-    })
+    if progress.wants_cargo_progress() {
+        command
+            .env("CARGO_TERM_PROGRESS_WHEN", "always")
+            .env("CARGO_TERM_PROGRESS_WIDTH", "120");
+    }
+    let artifacts = run_build(
+        job,
+        &mut command,
+        &project.manifest,
+        project,
+        verbose,
+        progress,
+    )?;
+    let total = artifacts.len();
+    snapshot(
+        artifacts,
+        snapshots,
+        |index, binary, source, destination| {
+            progress.staging(binary, index + 1, total);
+            fs::copy(source, destination).map(drop).with_context(|| {
+                format!("snapshot artifact {}", source.display())
+            })
+        },
+    )
 }
 
 fn build_remote(
@@ -271,25 +313,43 @@ fn build_remote(
     sources: &Sources,
     snapshots: &Path,
     verbose: bool,
+    progress: &JobProgress,
 ) -> Result<Artifacts> {
-    let mut lock = RemoteLock::acquire(remote, &job.directory, verbose)?;
+    progress.connecting(&remote.host);
+    let mut lock =
+        RemoteLock::acquire(remote, &job.directory, verbose, progress.clone())?;
+    progress.syncing(&remote.host);
     sync(job, &mut lock, project, sources, verbose)?;
+    progress.building();
     let source = lock.directory.join("source");
     let manifest = source.join(project.manifest.strip_prefix(&project.root)?);
+    let progress_env = if progress.wants_cargo_progress() {
+        "export CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=120; "
+    } else {
+        ""
+    };
     let script = format!(
-        "set -eu; {} cd {}; export CARGO_TARGET_DIR={}; set +e; {}; result=$?; : > {}; exit \"$result\"",
+        "set -eu; {} cd {}; export CARGO_TARGET_DIR={}; {}set +e; {}; result=$?; : > {}; exit \"$result\"",
         remote::CARGO_PATH,
         remote::path(&source)?,
         remote::path(&lock.directory.join("target"))?,
+        progress_env,
         remote::words(&job.command),
         remote::path(&lock.marker(Marker::Build))?,
     );
     let mut command = remote.command(&script)?;
     lock.pending = Some(Marker::Build);
-    let artifacts = run_build(job, &mut command, &manifest, project, verbose)?;
-    let artifacts = snapshot(artifacts, snapshots, |source, destination| {
-        install::retrieve(remote, source, destination, verbose)
-    })?;
+    let artifacts =
+        run_build(job, &mut command, &manifest, project, verbose, progress)?;
+    let total = artifacts.len();
+    let artifacts = snapshot(
+        artifacts,
+        snapshots,
+        |index, binary, source, destination| {
+            progress.retrieving(binary, index + 1, total, &remote.host);
+            install::retrieve(remote, source, destination, verbose)
+        },
+    )?;
     lock.release()?;
     Ok(artifacts)
 }
@@ -302,11 +362,23 @@ fn run_build(
     manifest: &Path,
     project: &Project,
     verbose: bool,
+    progress: &JobProgress,
 ) -> Result<Artifacts> {
     let mut artifacts = Artifacts::new();
-    process::build_output(command, verbose, |line| {
-        artifact::parse(line, manifest, &project.bins, &mut artifacts)
-    })?;
+    let stderr_progress = progress.clone();
+    process::build_output(
+        command,
+        verbose,
+        |line| {
+            let parsed =
+                artifact::parse(line, manifest, &project.bins, &mut artifacts)?;
+            if let Some(target) = parsed.compiled {
+                progress.artifact_compiled(&target);
+            }
+            Ok(parsed.diagnostics)
+        },
+        move |line| stderr_progress.cargo_stderr(line),
+    )?;
     for bin in &project.bins {
         ensure!(
             artifacts.contains_key(bin),
@@ -320,13 +392,14 @@ fn run_build(
 fn snapshot(
     artifacts: Artifacts,
     directory: &Path,
-    mut copy: impl FnMut(&Path, &Path) -> Result<()>,
+    mut copy: impl FnMut(usize, &str, &Path, &Path) -> Result<()>,
 ) -> Result<Artifacts> {
     artifacts
         .into_iter()
-        .map(|(bin, path)| {
+        .enumerate()
+        .map(|(index, (bin, path))| {
             let snapshot = directory.join(&bin);
-            copy(&path, &snapshot)?;
+            copy(index, &bin, &path, &snapshot)?;
             Ok((bin, snapshot))
         })
         .collect()
@@ -413,6 +486,7 @@ struct RemoteLock {
     /// The most recently started remote operation, whose marker must exist
     /// before releasing; otherwise that operation may still be running.
     pending: Option<Marker>,
+    progress: JobProgress,
 }
 
 impl RemoteLock {
@@ -420,6 +494,7 @@ impl RemoteLock {
         remote: &Remote,
         directory: &Path,
         verbose: bool,
+        progress: JobProgress,
     ) -> Result<Self> {
         let directory = remote::path(directory)?;
         // Creating source/ and target/ is idempotent and safe before taking
@@ -440,6 +515,7 @@ impl RemoteLock {
             verbose,
             held: true,
             pending: None,
+            progress,
         })
     }
 
@@ -477,7 +553,7 @@ impl Drop for RemoteLock {
         if self.held
             && let Err(error) = self.release()
         {
-            output::warning(&format!(
+            self.progress.warning(format!(
                 "{error:#}; inspect lock at {}:{}",
                 self.remote.host,
                 self.directory.join("lock").display()

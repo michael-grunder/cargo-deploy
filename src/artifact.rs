@@ -6,16 +6,25 @@ use std::{
 use anyhow::{Result, ensure};
 use cargo_metadata::Message;
 
+pub struct ParsedMessage {
+    pub diagnostics: String,
+    pub compiled: Option<String>,
+}
+
 pub fn parse(
     line: &str,
     manifest: &Path,
     bins: &[String],
     artifacts: &mut BTreeMap<String, PathBuf>,
-) -> Result<String> {
+) -> Result<ParsedMessage> {
     let mut diagnostics = String::new();
+    let mut compiled = None;
     for message in Message::parse_stream(line.as_bytes()) {
         match message? {
             Message::CompilerArtifact(artifact) => {
+                if !artifact.fresh {
+                    compiled = Some(artifact.target.name.clone());
+                }
                 if artifact.manifest_path.as_std_path() == manifest
                     && artifact.target.is_bin()
                     && !artifact.profile.test
@@ -49,7 +58,10 @@ pub fn parse(
             _ => {}
         }
     }
-    Ok(diagnostics)
+    Ok(ParsedMessage {
+        diagnostics,
+        compiled,
+    })
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ mod list;
 mod output;
 mod plan;
 mod process;
+mod progress;
 mod project;
 mod remote;
 mod source;

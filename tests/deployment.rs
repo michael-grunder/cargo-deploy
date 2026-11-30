@@ -96,6 +96,37 @@ impl Fixture {
     fn installed(&self, host: &str, bin: &str) -> PathBuf {
         self.remotes.join(host).join("bin space ' $;meta").join(bin)
     }
+
+    fn pty_command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new("python3");
+        let mut path = vec![self.tools.clone()];
+        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        command
+            .current_dir(&self.project)
+            .args([
+                "-c",
+                include_str!("fixtures/terminal.py"),
+                env!("CARGO_BIN_EXE_cargo-deploy"),
+                "deploy",
+                "--config",
+            ])
+            .arg(&self.config)
+            .args(arguments)
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env("CARGO", self.tools.join("cargo"))
+            .env("REAL_CARGO", env!("CARGO"))
+            .env("REAL_RUSTC", executable("rustc"))
+            .env("REAL_RSYNC", executable("rsync"))
+            .env("MOCK_LOG", &self.log)
+            .env("MOCK_REMOTES", &self.remotes)
+            .env("TERM", "xterm-256color")
+            .env("COLUMNS", "100")
+            .env_remove("NO_COLOR")
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_BUILD_TARGET")
+            .env_remove("MOCK_BARRIER");
+        command
+    }
 }
 
 fn executable(name: &str) -> PathBuf {
@@ -935,4 +966,232 @@ fn list_terminal_output_respects_color_and_terminal_capabilities() {
             assert_eq!(text.contains('\x1b'), !no_color);
         }
     }
+}
+
+#[test]
+fn tty_deploy_renders_live_per_target_progress_and_cargo_compile_counts() {
+    let fixture = Fixture::new(REMOTE);
+    let ready_path = fixture.root.join("builder1-ready");
+    let release_path = fixture.root.join("builder1-release");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&ready_path)
+            .arg(&release_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut ready = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&ready_path)
+        .unwrap();
+    let mut release = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&release_path)
+        .unwrap();
+
+    let mut child = fixture
+        .pty_command(&[])
+        .env("MOCK_CARGO_PROGRESS", "1")
+        .env("MOCK_BARRIER", &fixture.root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut all = Vec::new();
+        let mut buf = [0u8; 4096];
+        let mut notified = false;
+        while let Ok(count) = stdout.read(&mut buf) {
+            if count == 0 {
+                break;
+            }
+            all.extend_from_slice(&buf[..count]);
+            if !notified {
+                let text = String::from_utf8_lossy(&all);
+                if text.contains("2/5") && text.contains("dep, app(bin)") {
+                    let _ = tx.send(());
+                    notified = true;
+                }
+            }
+        }
+        all
+    });
+
+    let mut byte = [0u8; 1];
+    ready.read_exact(&mut byte).unwrap();
+    let saw_live_progress = rx.recv_timeout(Duration::from_secs(10)).is_ok();
+    release.write_all(b"G").unwrap();
+    let status = child.wait().unwrap();
+    let captured = String::from_utf8(reader.join().unwrap()).unwrap();
+
+    assert!(status.success(), "{captured}");
+    assert!(
+        saw_live_progress,
+        "did not observe live Cargo progress mid-build:\n{captured:?}"
+    );
+    // Live mode redraws the two destination rows in place through each stage.
+    assert!(captured.contains("\x1b[2A"), "{captured:?}");
+    assert!(captured.contains("\x1b[K"), "{captured:?}");
+    assert!(captured.contains("\x1b[1;36m"), "{captured:?}");
+    assert!(captured.contains("Syncing"), "{captured:?}");
+    assert!(captured.contains("Building"), "{captured:?}");
+    assert!(captured.contains("2/5"), "{captured:?}");
+    assert!(captured.contains("dep, app(bin)"), "{captured:?}");
+    assert!(captured.contains("Retrieving"), "{captured:?}");
+    assert!(captured.contains("Installing"), "{captured:?}");
+    assert!(
+        captured.contains("\x1b[1;32m✓ Deployed\x1b[0m"),
+        "{captured:?}"
+    );
+    assert!(fixture.installed("dest1", "app").exists());
+    assert!(fixture.installed("dest2", "app").exists());
+}
+
+#[test]
+fn tty_deploy_respects_no_color_dumb_term_verbose_and_pipes() {
+    let fixture = Fixture::new(REMOTE);
+
+    // Real TTY with NO_COLOR: keeps live cursor redraws and symbols, no SGR color.
+    let no_color = fixture
+        .pty_command(&[])
+        .env("NO_COLOR", "1")
+        .env("MOCK_CARGO_PROGRESS", "1")
+        .output()
+        .unwrap();
+    assert_ok(&no_color);
+    let text = String::from_utf8(no_color.stdout).unwrap();
+    assert!(text.contains("\x1b[2A"), "{text:?}");
+    assert!(text.contains("✓ Deployed"), "{text:?}");
+    assert!(!text.contains("\x1b[1;32m"), "{text:?}");
+    assert!(!text.contains("\x1b[32m"), "{text:?}");
+
+    // TERM=dumb in a TTY: plain ASCII line-oriented output without escapes.
+    let dumb = fixture
+        .pty_command(&[])
+        .env("TERM", "dumb")
+        .output()
+        .unwrap();
+    assert_ok(&dumb);
+    let text = String::from_utf8(dumb.stdout).unwrap();
+    assert!(text.is_ascii(), "{text:?}");
+    assert!(!text.contains('\x1b'), "{text:?}");
+    assert!(text.contains("BUILD "), "{text:?}");
+    assert!(text.contains("OK "), "{text:?}");
+
+    // --verbose in a TTY: line-oriented colored output so commands stream cleanly.
+    let verbose = fixture.pty_command(&["--verbose"]).output().unwrap();
+    assert_ok(&verbose);
+    let text = String::from_utf8(verbose.stdout).unwrap();
+    assert!(!text.contains("\x1b[2A"), "{text:?}");
+    assert!(text.contains("RUN "), "{text:?}");
+    assert!(text.contains("✓ OK"), "{text:?}");
+
+    // Non-TTY (piped stdout): plain ASCII line-oriented output, no escapes.
+    let piped = fixture.command().env_remove("NO_COLOR").output().unwrap();
+    assert_ok(&piped);
+    let text = String::from_utf8(piped.stdout).unwrap();
+    assert!(text.is_ascii(), "{text:?}");
+    assert!(!text.contains('\x1b'), "{text:?}");
+    assert!(text.contains("BUILD "), "{text:?}");
+    assert!(text.contains("WAIT "), "{text:?}");
+    assert!(text.contains("OK "), "{text:?}");
+}
+
+#[test]
+fn tty_deploy_with_real_cargo_tracks_multi_crate_progress_and_failures() {
+    let fixture = Fixture::new(
+        "[builders.local]\nhost='local'\n[hosts.here]\nbuilder='local'\nhost='local'\ninstall-dir='installed'",
+    );
+    let dep = fixture.project.join("dep");
+    fs::create_dir_all(dep.join("src")).unwrap();
+    fs::write(
+        dep.join("Cargo.toml"),
+        "[package]\nname='dep'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .unwrap();
+    fs::write(dep.join("src/lib.rs"), "pub fn value() -> u32 { 42 }\n")
+        .unwrap();
+    let mut manifest = fs::OpenOptions::new()
+        .append(true)
+        .open(fixture.project.join("Cargo.toml"))
+        .unwrap();
+    writeln!(manifest, "[dependencies]\ndep = {{ path = 'dep' }}").unwrap();
+    fs::write(
+        fixture.project.join("src/main.rs"),
+        "fn main() { let _ = dep::value(); }\n",
+    )
+    .unwrap();
+
+    let output = fixture
+        .pty_command(&["--unlocked", "--profile", "dev"])
+        .env("CARGO", env!("CARGO"))
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("\x1b[1A"), "{text:?}");
+    assert!(text.contains("/2"), "{text:?}");
+    assert!(text.contains("✓ Deployed"), "{text:?}");
+    assert!(fixture.project.join("installed/app").exists());
+
+    // Now break compilation and verify clean Skipped row + retained diagnostics.
+    fs::write(
+        fixture.project.join("src/main.rs"),
+        "fn main() { let x: u8 = \"wrong\"; }\n",
+    )
+    .unwrap();
+    let failed = fixture
+        .pty_command(&["--unlocked", "--profile", "dev"])
+        .env("CARGO", env!("CARGO"))
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let text = String::from_utf8(failed.stdout).unwrap();
+    assert!(text.contains("↷ Skipped"), "{text:?}");
+    assert!(text.contains("mismatched types"), "{text:?}");
+    let (_, after_fail) =
+        text.split_once("✗ FAIL").expect("missing FAIL block");
+    assert!(
+        !after_fail.contains("Building ["),
+        "raw progress bar leaked into failure diagnostics:\n{after_fail}"
+    );
+}
+
+#[test]
+fn tty_deploy_reports_partial_failures_and_deferred_warnings() {
+    let fixture = Fixture::new(&format!(
+        "{REMOTE}\n[builders.two]\nhost='builder2'\n[hosts.c]\nbuilder='two'\nhost='dest3'\n"
+    ));
+    let output = fixture
+        .pty_command(&[])
+        .env("FAIL_BUILD", "builder2")
+        .env("FAIL_INSTALL", "dest1")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("✓ Deployed"), "{text:?}");
+    assert!(text.contains("✗ Failed"), "{text:?}");
+    assert!(text.contains("↷ Skipped"), "{text:?}");
+    assert!(text.contains("controlled compiler diagnostic"), "{text:?}");
+    assert!(text.contains("controlled destination failure"), "{text:?}");
+    assert!(
+        text.contains("1 successful, 1 failed, 1 skipped"),
+        "{text:?}"
+    );
+
+    // Uncertain build completion warning is emitted cleanly after the live frame.
+    let lost = fixture
+        .pty_command(&[])
+        .env("LOSE_BUILD", "builder1")
+        .output()
+        .unwrap();
+    assert!(!lost.status.success());
+    let text = String::from_utf8(lost.stdout).unwrap();
+    assert!(text.contains("retaining lock"), "{text:?}");
 }
