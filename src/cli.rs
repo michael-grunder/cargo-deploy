@@ -60,8 +60,10 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Action {
-    /// Check an SSH host and add it as a deployment destination.
+    /// Check SSH hosts and add them with one shared set of options.
     Add(Add),
+    /// Enable Cargo-managed installation on this machine.
+    AddLocal(AddLocal),
     /// List configured deployment targets without connecting to hosts.
     List,
     /// Remove build artifacts for the current workspace's selected builders.
@@ -85,10 +87,10 @@ pub struct Clean {
 
 #[derive(Debug, Args)]
 pub struct Add {
-    /// SSH alias or user@host; existing SSH configuration is used.
-    #[arg(value_name = "SSH-HOST")]
-    pub ssh_host: String,
-    /// Configuration name (defaults to SSH-HOST).
+    /// SSH aliases or user@host; existing SSH configuration is used.
+    #[arg(value_name = "SSH-HOST", required = true, num_args = 1..)]
+    pub ssh_hosts: Vec<String>,
+    /// Configuration name (one host only; defaults to SSH-HOST).
     #[arg(long)]
     pub name: Option<String>,
     /// Local SSH identity file; otherwise let SSH choose identities.
@@ -97,6 +99,13 @@ pub struct Add {
     /// Use an existing builder instead of creating a native builder.
     #[arg(long, value_name = "NAME")]
     pub builder: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct AddLocal {
+    /// Cargo install root (defaults to the existing root or ~/.cargo).
+    #[arg(long, value_name = "PATH")]
+    pub root: Option<PathBuf>,
 }
 
 pub fn parse() -> Cli {

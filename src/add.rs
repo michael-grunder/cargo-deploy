@@ -1,16 +1,19 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{DocumentMut, Item, Table, TableLike, Value, value};
 
 use crate::{
-    cli::Add,
+    cli::{Add, AddLocal},
     config::{self, Config},
     output::{self, Status},
+    process,
     remote::{self, Remote},
 };
 
@@ -23,13 +26,22 @@ struct Machine {
 }
 
 pub fn run(options: &Add, path: &Path, verbose: bool) -> Result<()> {
-    config::validate_host(&options.ssh_host)?;
     ensure!(
-        options.ssh_host != remote::LOCAL,
-        "add expects an SSH host; configure host = 'local' manually for local builds"
+        options.name.is_none() || options.ssh_hosts.len() == 1,
+        "--name can only be used when adding one SSH host"
     );
-    let name = options.name.as_deref().unwrap_or(&options.ssh_host);
-    config::validate_word(name, "destination name")?;
+    let (_, config) = load(path)?;
+    // Validate the whole batch before contacting or saving any host.
+    for host in &options.ssh_hosts {
+        config::validate_host(host)?;
+        ensure!(
+            host != remote::LOCAL,
+            "add expects SSH hosts; use cargo deploy add-local for this machine"
+        );
+        let name = options.name.as_deref().unwrap_or(host);
+        config::validate_word(name, "destination name")?;
+        validate_add(&config, name, options.builder.as_deref())?;
+    }
     let identity = options
         .identity_file
         .as_deref()
@@ -46,19 +58,50 @@ pub fn run(options: &Add, path: &Path, verbose: bool) -> Result<()> {
             "identity-file must be a UTF-8 path without control characters"
         );
     }
-    let (_, config) = load(path)?;
-    validate_add(&config, name, options.builder.as_deref())?;
-    output::status(
-        Status::Check,
-        &options.ssh_host,
-        "Checking SSH connectivity...",
-    );
-    let machine = probe(&options.ssh_host, identity.as_deref(), verbose)?;
+    let mut seen = BTreeSet::new();
+    for host in &options.ssh_hosts {
+        if !seen.insert(host) {
+            output::status(
+                Status::Skip,
+                host,
+                "Repeated host; already processed",
+            );
+            continue;
+        }
+        let registration = Registration {
+            host,
+            name: options.name.as_deref().unwrap_or(host),
+            identity: identity.as_deref(),
+            builder: options.builder.as_deref(),
+        };
+        output::status(Status::Check, host, "Checking SSH connectivity...");
+        let Some(machine) = probe(host, identity.as_deref(), verbose)? else {
+            continue;
+        };
+        describe(host, &machine);
+        save_remote(path, &registration, &machine)?;
+        output::status(
+            Status::Added,
+            registration.name,
+            &format!(
+                "Using builder {:?}; saved to {}",
+                registration.builder.unwrap_or(registration.name),
+                path.display()
+            ),
+        );
+        if options.builder.is_none() {
+            warn_prerequisites(host, &machine);
+        }
+    }
+    Ok(())
+}
+
+fn describe(host: &str, machine: &Machine) {
     output::status(
         Status::Ok,
-        &options.ssh_host,
+        host,
         &format!(
-            "Connected: {} {} (Rust target: {})",
+            "Detected: {} {} (Rust target: {})",
             machine.os,
             machine.arch,
             machine
@@ -67,28 +110,102 @@ pub fn run(options: &Add, path: &Path, verbose: bool) -> Result<()> {
                 .unwrap_or("native; rustc unavailable")
         ),
     );
-    save(path, options, name, identity.as_deref(), &machine)?;
-    let builder = options.builder.as_deref().unwrap_or(name);
-    output::status(
-        Status::Added,
-        name,
-        &format!("Using builder {builder:?}; saved to {}", path.display()),
-    );
-    if options.builder.is_none() && (!machine.cargo || machine.target.is_none())
-    {
+}
+
+fn warn_prerequisites(host: &str, machine: &Machine) {
+    if !machine.cargo || machine.target.is_none() {
         output::warning(&format!(
-            "Build prerequisite missing on {}: install a working Rust/Cargo toolchain before deploying. Run cargo deploy --check to verify readiness.",
-            options.ssh_host
+            "Build prerequisite missing on {host}: install a working Rust/Cargo toolchain before deploying. Run cargo deploy --check to verify readiness."
         ));
     }
+}
+
+pub fn run_local(options: &AddLocal, path: &Path, verbose: bool) -> Result<()> {
+    let (input, _) = load(path)?;
+    // Reject conflicts and invalid roots before probing or creating files.
+    update_local(input.as_deref().unwrap_or(""), options)?;
+    output::status(Status::Check, remote::LOCAL, "Checking local toolchain...");
+    let machine = probe_local(verbose)?;
+    describe(remote::LOCAL, &machine);
+    save(path, |input, _| update_local(input, options))?;
+    output::status(
+        Status::Added,
+        remote::LOCAL,
+        &format!("Enabled Cargo installation; saved to {}", path.display()),
+    );
+    warn_prerequisites(remote::LOCAL, &machine);
     Ok(())
+}
+
+fn update_local(input: &str, options: &AddLocal) -> Result<String> {
+    let mut document: DocumentMut =
+        input.parse().context("parse editable configuration")?;
+    let local = document
+        .entry("local")
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_like_mut()
+        .context("local is not a table")?;
+    set_value(local, "enabled", true.into());
+    if let Some(root) = &options.root {
+        set_value(
+            local,
+            "root",
+            root.to_str().context("root is not UTF-8")?.into(),
+        );
+    }
+    let output = document.to_string();
+    Config::parse(&output, Path::new("updated configuration"))?;
+    Ok(output)
+}
+
+/// Preserve comments attached to settings when enabling or overriding them.
+fn set_value(table: &mut dyn TableLike, key: &str, mut value: Value) {
+    if let Some(current) = table.get_mut(key).and_then(Item::as_value_mut) {
+        *value.decor_mut() = current.decor().clone();
+        *current = value;
+    } else {
+        table.insert(key, Item::Value(value));
+    }
+}
+
+fn probe_local(verbose: bool) -> Result<Machine> {
+    let os = process::output(Command::new("uname").arg("-s"), verbose)?;
+    let arch = process::output(Command::new("uname").arg("-m"), verbose)?;
+    let rustc = optional_tool(Command::new("rustc").arg("-vV"), verbose)?;
+    let cargo = optional_tool(
+        Command::new(process::cargo()).arg("--version"),
+        verbose,
+    )?;
+    parse_probe(&format!(
+        "cargo-ssh-deploy-os={}\ncargo-ssh-deploy-arch={}\n{}\ncargo-ssh-deploy-cargo={}\n",
+        String::from_utf8(os.stdout)?.trim(),
+        String::from_utf8(arch.stdout)?.trim(),
+        rustc.as_deref().unwrap_or(""),
+        if cargo.is_some() { "yes" } else { "no" }
+    )).context("detect local platform")
+}
+
+fn optional_tool(
+    command: &mut Command,
+    verbose: bool,
+) -> Result<Option<String>> {
+    match process::output(command, verbose) {
+        Ok(output) => Ok(Some(
+            String::from_utf8(output.stdout)
+                .context("toolchain response is not UTF-8")?,
+        )),
+        Err(error) => {
+            output::warning(&format!("Local toolchain probe: {error:#}"));
+            Ok(None)
+        }
+    }
 }
 
 fn probe(
     host: &str,
     identity: Option<&Path>,
     verbose: bool,
-) -> Result<Machine> {
+) -> Result<Option<Machine>> {
     let script = format!(
         "set -eu; {} printf 'cargo-ssh-deploy-os='; uname -s; printf 'cargo-ssh-deploy-arch='; uname -m; if info=$(rustc -vV 2>/dev/null); then printf '%s\\n' \"$info\"; fi; if cargo --version >/dev/null 2>&1; then echo cargo-ssh-deploy-cargo=yes; else echo cargo-ssh-deploy-cargo=no; fi",
         remote::CARGO_PATH
@@ -97,7 +214,36 @@ fn probe(
         host: host.to_owned(),
         identity_file: identity.map(Path::to_path_buf),
     };
-    parse_probe(&remote.run(&script, verbose)?)
+    let mut command = remote.command(&script)?;
+    process::show(&command, verbose);
+    let result = command
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("start SSH probe for {host}"))?;
+    // OpenSSH reserves 255 for connection/authentication errors. A failed
+    // remote probe or invalid response remains an error, not an offline host.
+    if result.status.code() == Some(255) {
+        output::status(
+            Status::Skip,
+            host,
+            &format!(
+                "SSH connection failed: {}",
+                String::from_utf8_lossy(&result.stderr).trim()
+            ),
+        );
+        return Ok(None);
+    }
+    ensure!(
+        result.status.success(),
+        "SSH probe for {host} exited with {}\n{}{}",
+        result.status,
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let response = String::from_utf8(result.stdout)
+        .with_context(|| format!("SSH response from {host} is not UTF-8"))?;
+    parse_probe(&response)
+        .map(Some)
         .with_context(|| format!("detect platform on {host}"))
 }
 
@@ -109,20 +255,20 @@ fn parse_probe(output: &str) -> Result<Machine> {
         ensure!(matches.next().is_none(), "duplicate probe field {prefix}");
         Ok(result)
     };
-    let os =
-        field("cargo-ssh-deploy-os=")?.context("missing OS in SSH response")?;
+    let os = field("cargo-ssh-deploy-os=")?
+        .context("missing OS in platform response")?;
     ensure!(
         matches!(os, "Linux" | "Darwin"),
-        "unsupported remote OS {os:?}; expected Linux or Darwin"
+        "unsupported OS {os:?}; expected Linux or Darwin"
     );
     let arch = field("cargo-ssh-deploy-arch=")?
-        .context("missing architecture in SSH response")?;
+        .context("missing architecture in platform response")?;
     ensure!(
         !arch.is_empty()
             && arch
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)),
-        "invalid remote architecture {arch:?}"
+        "invalid architecture {arch:?}"
     );
     let target = field("host: ")?;
     if let Some(target) = target {
@@ -137,7 +283,7 @@ fn parse_probe(output: &str) -> Result<Machine> {
     let cargo = match field("cargo-ssh-deploy-cargo=")? {
         Some("yes") => true,
         Some("no") => false,
-        _ => bail!("missing Cargo availability in SSH response"),
+        _ => bail!("missing Cargo availability in platform response"),
     };
     Ok(Machine {
         os: os.into(),
@@ -173,6 +319,10 @@ fn validate_add(
     );
     if let Some(builder) = builder {
         ensure!(
+            !config.local.enabled || builder != remote::LOCAL,
+            "the implicit local builder is reserved for Cargo installation"
+        );
+        ensure!(
             config.builders.contains_key(builder),
             "unknown builder {builder:?}"
         );
@@ -185,32 +335,42 @@ fn validate_add(
     Ok(())
 }
 
+struct Registration<'a> {
+    host: &'a str,
+    name: &'a str,
+    identity: Option<&'a Path>,
+    builder: Option<&'a str>,
+}
+
 fn update(
     input: &str,
-    options: &Add,
-    name: &str,
-    identity: Option<&Path>,
+    registration: &Registration<'_>,
     machine: &Machine,
 ) -> Result<String> {
+    let Registration {
+        host,
+        name,
+        identity,
+        builder,
+    } = *registration;
     let mut document: DocumentMut =
         input.parse().context("parse editable configuration")?;
     let mut destination = Table::new();
-    destination.insert("host", value(&options.ssh_host));
+    destination.insert("host", value(host));
     if let Some(identity) = identity {
         destination.insert(
             "identity-file",
             value(identity.to_str().context("identity-file is not UTF-8")?),
         );
     }
-    if options.builder.is_none() {
-        let mut builder = destination.clone();
+    if builder.is_none() {
+        let mut native = destination.clone();
         if let Some(target) = &machine.target {
-            builder.insert("target", value(target));
+            native.insert("target", value(target));
         }
-        insert(&mut document, "builders", name, builder)?;
+        insert(&mut document, "builders", name, native)?;
     }
-    destination
-        .insert("builder", value(options.builder.as_deref().unwrap_or(name)));
+    destination.insert("builder", value(builder.unwrap_or(name)));
     insert(&mut document, "hosts", name, destination)?;
     let output = document.to_string();
     Config::parse(&output, Path::new("updated configuration"))?;
@@ -232,12 +392,20 @@ fn insert(
     Ok(())
 }
 
+fn save_remote(
+    path: &Path,
+    registration: &Registration<'_>,
+    machine: &Machine,
+) -> Result<()> {
+    save(path, |input, config| {
+        validate_add(config, registration.name, registration.builder)?;
+        update(input, registration, machine)
+    })
+}
+
 fn save(
     path: &Path,
-    options: &Add,
-    name: &str,
-    identity: Option<&Path>,
-    machine: &Machine,
+    update: impl FnOnce(&str, &Config) -> Result<String>,
 ) -> Result<()> {
     let path = writable_path(path)?;
     let parent = path.parent().context("configuration has no parent")?;
@@ -259,14 +427,7 @@ fn save(
     // The sidecar inode stays in place so concurrent atomic renames share a lock.
     lock.lock().context("lock configuration for update")?;
     let (input, config) = load(&path)?;
-    validate_add(&config, name, options.builder.as_deref())?;
-    let output = update(
-        input.as_deref().unwrap_or(""),
-        options,
-        name,
-        identity,
-        machine,
-    )?;
+    let output = update(input.as_deref().unwrap_or(""), &config)?;
     let mut temporary = tempfile::Builder::new()
         .prefix(".cargo-ssh-deploy-config-")
         .tempfile_in(parent)?;
@@ -324,16 +485,23 @@ mod tests {
         let original = "# configuration\n\nbuilders = {} # build machines\nhosts = {} # destinations\n";
         fs::write(&path, original).unwrap();
         let old = fs::File::open(&path).unwrap();
-        let barrier = std::sync::Barrier::new(2);
+        let barrier = std::sync::Barrier::new(3);
         std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                save(&path, |input, _| {
+                    update_local(input, &AddLocal { root: None })
+                })
+                .unwrap();
+            });
             for name in ["one", "two"] {
                 let path = &path;
                 let barrier = &barrier;
                 scope.spawn(move || {
-                    let options = Add {
-                        ssh_host: name.into(),
-                        name: None,
-                        identity_file: None,
+                    let registration = Registration {
+                        host: name,
+                        name,
+                        identity: None,
                         builder: None,
                     };
                     let machine = Machine {
@@ -343,13 +511,14 @@ mod tests {
                         cargo: false,
                     };
                     barrier.wait();
-                    save(path, &options, name, None, &machine).unwrap();
+                    save_remote(path, &registration, &machine).unwrap();
                 });
             }
         });
         let (text, config) = load(&path).unwrap();
-        assert_eq!(config.hosts.len(), 2);
-        assert_eq!(config.builders.len(), 2);
+        assert_eq!(config.hosts.len(), 3);
+        assert_eq!(config.builders.len(), 3);
+        assert!(config.local.enabled);
         let text = text.unwrap();
         for comment in ["# configuration", "# build machines", "# destinations"]
         {
@@ -368,10 +537,10 @@ mod tests {
         fs::write(&path, "# keep\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
         symlink(&path, &link).unwrap();
-        let options = Add {
-            ssh_host: "m4".into(),
-            name: None,
-            identity_file: None,
+        let registration = Registration {
+            host: "m4",
+            name: "m4",
+            identity: None,
             builder: None,
         };
         let machine = Machine {
@@ -380,13 +549,35 @@ mod tests {
             target: Some("aarch64-apple-darwin".into()),
             cargo: true,
         };
-        save(&link, &options, "m4", None, &machine).unwrap();
+        save_remote(&link, &registration, &machine).unwrap();
+        save(&link, |input, _| {
+            update_local(input, &AddLocal { root: None })
+        })
+        .unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o640
         );
         assert!(load(&path).unwrap().1.hosts.contains_key("m4"));
+        assert!(load(&path).unwrap().1.local.enabled);
+    }
+
+    #[test]
+    fn local_overrides_preserve_attached_comments() {
+        let input = "[local]\nenabled = false # enable me\nroot = '~/old' # installation root\n";
+        let output = update_local(
+            input,
+            &AddLocal {
+                root: Some("~/new".into()),
+            },
+        )
+        .unwrap();
+        assert!(output.contains("true # enable me"));
+        assert!(output.contains("# installation root"));
+        let config = Config::parse(&output, Path::new("test.toml")).unwrap();
+        assert!(config.local.enabled);
+        assert_eq!(config.local.root, Path::new("~/new"));
     }
 
     #[test]

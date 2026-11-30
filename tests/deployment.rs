@@ -1386,7 +1386,11 @@ fn add_without_rust_keeps_target_native_and_reports_missing_prerequisites() {
 fn add_failures_never_replace_config_or_contact_hosts_for_invalid_input() {
     let fixture = Fixture::new(REMOTE);
     for arguments in [
-        vec!["add", "bad;host"],
+        vec!["add"],
+        vec!["add", "good", "bad;host"],
+        vec!["add", "one", "two", "--name", "shared"],
+        vec!["add", "good", "local"],
+        vec!["add", "good", "--identity-file", "missing-key"],
         vec!["add", "a"],
         vec!["add", "host", "--builder", "missing"],
         vec!["--dry-run", "add", "host"],
@@ -1402,7 +1406,12 @@ fn add_failures_never_replace_config_or_contact_hosts_for_invalid_input() {
         .env("FAIL_SSH", "unreachable")
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert_ok(&output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("SKIP"));
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("controlled SSH failure")
+    );
     assert_eq!(fs::read_to_string(&fixture.config).unwrap(), REMOTE);
     let output = fixture
         .command()
@@ -1430,7 +1439,8 @@ fn add_respects_config_after_subcommand_and_failed_connect_creates_nothing() {
         .env("FAIL_SSH", "unreachable")
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert_ok(&output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("SKIP"));
     assert!(!new_config.parent().unwrap().exists());
     let output = fixture
         .command()
@@ -1440,6 +1450,194 @@ fn add_respects_config_after_subcommand_and_failed_connect_creates_nothing() {
         .unwrap();
     assert_ok(&output);
     assert!(new_config.exists());
+}
+
+#[test]
+fn add_batch_skips_unreachable_and_repeated_hosts() {
+    let fixture = Fixture::new("");
+    let output = fixture
+        .command()
+        .args(["add", "mini", "cthulhu", "hydra", "cthulhu"])
+        .env("FAIL_SSH", "cthulhu")
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("SSH connection failed"));
+    assert!(text.contains("Repeated host"));
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    for section in ["hosts", "builders"] {
+        assert_eq!(config[section].as_table().unwrap().len(), 2);
+        for host in ["mini", "hydra"] {
+            assert_eq!(config[section][host]["host"].as_str(), Some(host));
+        }
+    }
+    assert_eq!(fixture.events("ssh").len(), 3);
+}
+
+#[test]
+fn add_batch_applies_shared_options_and_deduplicates_successes() {
+    let fixture = Fixture::new(REMOTE);
+    let identity = fixture.root.join("shared key ' $;");
+    fs::write(&identity, "test key").unwrap();
+    let output = fixture
+        .command()
+        .args(["add", "mini", "hydra", "mini", "--builder", "one", "-i"])
+        .arg(&identity)
+        .env("REQUIRE_IDENTITY", &identity)
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    assert_eq!(config["builders"].as_table().unwrap().len(), 1);
+    for host in ["mini", "hydra"] {
+        assert_eq!(config["hosts"][host]["builder"].as_str(), Some("one"));
+        assert_eq!(
+            config["hosts"][host]["identity-file"].as_str(),
+            identity.to_str()
+        );
+    }
+    assert_eq!(fixture.events("ssh").len(), 2);
+}
+
+#[test]
+fn add_remote_probe_errors_are_not_connection_skips() {
+    let fixture = Fixture::new("");
+    let output = fixture
+        .command()
+        .args(["add", "broken"])
+        .env("FAIL_PROBE", "broken")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("controlled probe failure")
+    );
+    assert_eq!(fs::read_to_string(&fixture.config).unwrap(), "");
+}
+
+#[test]
+fn add_local_creates_config_and_detects_native_toolchain_without_a_project() {
+    let fixture = Fixture::new("");
+    let new_config = fixture.root.join("new local/config.toml");
+    let output = fixture
+        .command()
+        .current_dir(&fixture.root)
+        .args(["add-local", "--config"])
+        .arg(&new_config)
+        .env("MOCK_LOCAL_PROBE", "1")
+        .env("MOCK_OS", "Darwin")
+        .env("MOCK_ARCH", "arm64")
+        .env("MOCK_RUST_TARGET", "aarch64-apple-darwin")
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("Darwin arm64"));
+    assert!(text.contains("aarch64-apple-darwin"));
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&new_config).unwrap()).unwrap();
+    assert_eq!(config["local"]["enabled"].as_bool(), Some(true));
+    assert!(config["local"].get("root").is_none());
+    assert!(config.get("builders").is_none());
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+    assert!(
+        fixture
+            .events("cargo")
+            .iter()
+            .all(|e| e["args"][0] == "--version")
+    );
+    let listing = fixture
+        .command()
+        .args(["list", "--config"])
+        .arg(&new_config)
+        .output()
+        .unwrap();
+    assert_ok(&listing);
+    assert!(String::from_utf8_lossy(&listing.stdout).contains("~/.cargo/bin"));
+}
+
+#[test]
+fn add_local_preserves_configuration_and_can_reenable_or_override_root() {
+    let original = format!(
+        "# keep this\nlocal = {{ enabled = false, root = '~/apps' }} # local comment\n{REMOTE}"
+    );
+    let fixture = Fixture::new(&original);
+    assert_ok(&fixture.output(&["add-local"]));
+    let first = fs::read_to_string(&fixture.config).unwrap();
+    assert!(first.contains("# keep this"));
+    assert!(first.contains("# local comment"));
+    let config: toml::Value = toml::from_str(&first).unwrap();
+    assert_eq!(config["local"]["enabled"].as_bool(), Some(true));
+    assert_eq!(config["local"]["root"].as_str(), Some("~/apps"));
+    assert_eq!(config["hosts"].as_table().unwrap().len(), 2);
+    assert_eq!(config["groups"]["both"].as_array().unwrap().len(), 2);
+    assert_ok(&fixture.output(&["add-local"]));
+    assert_eq!(fs::read_to_string(&fixture.config).unwrap(), first);
+    let root = fixture.root.join("cargo root ' $;meta");
+    assert_ok(
+        &fixture
+            .command()
+            .args(["add-local", "--root"])
+            .arg(&root)
+            .output()
+            .unwrap(),
+    );
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    assert_eq!(config["local"]["root"].as_str(), root.to_str());
+    assert!(!root.exists());
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+}
+
+#[test]
+fn add_local_warns_about_missing_toolchain_and_honors_cargo() {
+    let fixture = Fixture::new("");
+    let output = fixture
+        .command()
+        .arg("add-local")
+        .env("MOCK_LOCAL_PROBE", "1")
+        .env("MOCK_RUST_TARGET", "none")
+        .env("CARGO", fixture.tools.join("missing-cargo"))
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("missing-cargo"));
+    assert!(text.contains("prerequisite missing"));
+    assert_eq!(fixture.events("cargo"), Vec::<Value>::new());
+    assert!(
+        fs::read_to_string(&fixture.config)
+            .unwrap()
+            .contains("enabled = true")
+    );
+}
+
+#[test]
+fn add_local_rejects_invalid_roots_and_name_conflicts_without_changes() {
+    for original in [
+        "[malformed",
+        "[builders.local]\nhost='remote'",
+        "[builders.other]\nhost='remote'\n[hosts.local]\nbuilder='other'",
+    ] {
+        let fixture = Fixture::new(original);
+        assert!(!fixture.output(&["add-local"]).status.success());
+        assert_eq!(fs::read_to_string(&fixture.config).unwrap(), original);
+        assert_eq!(fixture.events("uname"), Vec::<Value>::new());
+    }
+    let fixture = Fixture::new("");
+    for args in [
+        vec!["add-local", "--root", ""],
+        vec!["add-local", "--root", "~someone/path"],
+        vec!["--dry-run", "add-local"],
+    ] {
+        assert!(!fixture.output(&args).status.success());
+        assert_eq!(fs::read_to_string(&fixture.config).unwrap(), "");
+    }
+    assert_eq!(fixture.events("uname"), Vec::<Value>::new());
 }
 
 #[test]

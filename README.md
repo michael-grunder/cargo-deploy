@@ -79,8 +79,8 @@ passwords are prompted for, and host-key verification remains enabled.
 
 ```sh
 # Register machines by their existing SSH aliases.
-cargo deploy add hydra
-cargo deploy add m4
+cargo deploy add hydra cthulhu m4
+cargo deploy add-local
 
 # Verify connectivity and build prerequisites.
 cargo deploy --check
@@ -106,9 +106,9 @@ default remote cache is now `~/.cache/cargo-ssh-deploy`; set
 `build-dir = "~/.cache/cargo-deploy"` to reuse existing caches. Existing
 files are not moved or deleted automatically.
 
-Missing configuration is an error, except for `add`, which creates it.
-Malformed configuration is always an error. There is no per-project
-deployment configuration.
+Missing configuration is an error, except for `add` and `add-local`, which
+create it. Malformed configuration is always an error. There is no
+per-project deployment configuration.
 
 ### Example
 
@@ -242,23 +242,35 @@ options in your SSH configuration.
 
 ## Registering hosts
 
-`cargo deploy add` registers a machine using its existing SSH alias or
-`user@host`:
+`cargo deploy add` registers one or more machines using existing SSH aliases
+or `user@host` addresses:
 
 ```sh
-cargo deploy add hydra
+cargo deploy add mini cthulhu hydra cthulhu
 cargo deploy add mike@192.168.1.50 --name arm-server \
   --identity-file ~/.ssh/deploy_ed25519
-cargo deploy add cthulhu --builder hydra
+cargo deploy add linux2 linux3 --builder hydra
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `SSH-HOST` | SSH alias or `user@host`; required. |
-| `--name NAME` | Destination and new-builder name; defaults to `SSH-HOST`. |
+| `SSH-HOST...` | One or more SSH aliases or `user@host` addresses; required. |
+| `--name NAME` | Destination and new-builder name; single-host additions only. |
 | `-i, --identity-file PATH` | Local identity file to pass to SSH and rsync. |
 | `--builder NAME` | Assign an existing builder instead of creating one. |
 | `--config PATH`, `-v, --verbose` | Shared options, accepted before or after `add`. |
+
+All hosts in one invocation share the same options. `--name` is only allowed
+with one host; otherwise each destination and native builder uses its SSH
+host as its name. Repeated hosts in the same invocation are reported as
+skipped and contacted only once.
+
+An unknown or unreachable SSH host, or an authentication failure, is reported
+as `SKIP` with the SSH diagnostic; registration continues with the remaining
+hosts. Connection skips are nonfatal even if every host is skipped, and
+skipped hosts are not written to configuration. This lets you reuse the same
+host list on machines where some aliases (including self) are unavailable.
+Only the literal `local` bypasses SSH; use `add-local` for local installation.
 
 `add` checks SSH connectivity, detects the remote OS and architecture, and
 creates a destination with its own native builder. The builder's `target` is
@@ -282,8 +294,11 @@ Registration works outside a Rust project and creates the configuration
 directory if needed. It preserves comments and existing settings, replaces
 the file atomically, and serializes concurrent additions with a persistent
 `config.toml.lock` sidecar. A symlinked configuration keeps its symlink and
-the target file's permissions. Failed connections, unsupported operating
-systems, and malformed existing configuration leave the file unchanged.
+the target file's permissions. Invalid arguments, name conflicts, and malformed
+configuration are rejected before contacting any host. Unsupported platforms,
+invalid probe responses, missing local tools, and configuration write errors
+remain fatal. Each successful addition is saved immediately; later failures
+do not undo earlier additions.
 
 ## Usage
 
@@ -388,7 +403,30 @@ anything failed.
 ## Local and cross-compilation workflows
 
 To install the current project on the initiating machine as part of the
-same deployment, add this to your global configuration:
+same deployment, run:
+
+```sh
+cargo deploy add-local
+# Optional override; executables go in ~/apps/bin.
+cargo deploy add-local --root ~/apps
+```
+
+`add-local` works outside a Rust project, detects the local OS, architecture,
+and Rust host triple, and checks Cargo using `CARGO` when set. It enables the
+`[local]` stanza below without pinning a target: local installations continue
+to use the initiating machine's native toolchain. Missing Rust or Cargo emits
+a prerequisite warning without preventing registration. No software is
+installed during setup.
+
+The install root defaults to `~/.cargo`. An existing root is preserved unless
+`--root` is supplied; Cargo's environment/configuration install-root settings
+do not change this default. Rerunning the command is safe and re-enables a
+disabled stanza. Existing explicit builders or hosts named `local` must be
+renamed before enabling it. Configuration updates preserve other settings
+and use the same locking and atomic replacement as `add`. `--config` and
+`--verbose` work before or after `add-local`.
+
+You can also edit the stanza directly:
 
 ```toml
 [local]

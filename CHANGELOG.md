@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Batch registration with `cargo deploy add HOST...`, sharing builder and
+  identity overrides across hosts and skipping repeated names.
+- `cargo deploy add-local [--root PATH]` to enable local Cargo installation
+  with platform/toolchain detection and defaults, preserving existing settings.
+
 - Opt-in `[local]` configuration to run `cargo install --path` on the
   initiating machine alongside remote builds, with Cargo installation
   tracking, a configurable root, and `local` host/group selection.
@@ -15,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `cargo deploy clean` to remove the current workspace's local and remote
   build artifacts with deployment locking, host/group selection, and a
   dry run that previews cache paths. Installed binaries are preserved.
+
+### Changed
+
+- Host registration reports SSH connection failures as nonfatal skips and
+  continues with the remaining hosts, even when no host is reachable.
 
 ### Fixed
 

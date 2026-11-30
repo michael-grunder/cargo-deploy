@@ -24,7 +24,7 @@ if name == 'uname':
     sys.exit(0)
 
 if name == 'rustc':
-    if host != 'local' and args == ['-vV']:
+    if (host != 'local' or os.environ.get('MOCK_LOCAL_PROBE')) and args == ['-vV']:
         target = os.environ.get('MOCK_RUST_TARGET', 'x86_64-unknown-linux-gnu')
         if target == 'none':
             sys.exit(1)
@@ -33,7 +33,7 @@ if name == 'rustc':
     os.execv(os.environ['REAL_RUSTC'], [os.environ['REAL_RUSTC']] + args)
 
 if name == 'cargo':
-    if host != 'local' and args == ['--version']:
+    if (host != 'local' or os.environ.get('MOCK_LOCAL_PROBE')) and args == ['--version']:
         if os.environ.get('MOCK_NO_CARGO'):
             sys.exit(1)
         print('cargo 1.100.0')
@@ -108,6 +108,9 @@ if name == 'ssh':
     if host == os.environ.get('FAIL_SSH'):
         print('controlled SSH failure', file=sys.stderr)
         sys.exit(255)
+    if host == os.environ.get('FAIL_PROBE') and 'cargo-ssh-deploy-os=' in script:
+        print('controlled probe failure', file=sys.stderr)
+        sys.exit(1)
     if host == os.environ.get('LOSE_BUILD') and '--message-format' in script:
         print('controlled lost build connection', file=sys.stderr)
         sys.exit(255)

@@ -29,6 +29,9 @@ fn run() -> Result<()> {
     if let Some(cli::Action::Add(options)) = &cli.action {
         return add::run(options, &path, cli.verbose);
     }
+    if let Some(cli::Action::AddLocal(options)) = &cli.action {
+        return add::run_local(options, &path, cli.verbose);
+    }
     let config = config::Config::read(&path)?;
     if let Some(cli::Action::Clean(options)) = &cli.action {
         return clean::run(options, &config, cli.verbose);
