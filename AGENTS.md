@@ -562,7 +562,14 @@ conditional compilation or narrowly scoped abstractions.
 - Do not commit credentials or machine-specific configuration.
 - Keep .gitignore accurate.
 - Commit Cargo.lock.
-- Do not create commits, tags, branches, or releases unless requested.
+- Agents may commit changes without a separate request once the entire
+  requested feature or change is implemented and meets the Definition
+  of Done below, unless the user instructs otherwise.
+- Do not commit partial implementations or intermediate steps in a larger
+  task, such as the first step of a refactor. Completing an individual
+  step does not authorize a commit while requested work remains.
+- Include only changes belonging to the completed task in a commit.
+- Do not create tags, branches, or releases unless requested.
 - Do not push changes unless explicitly requested.
 - Never perform destructive Git operations without explicit approval.
 
