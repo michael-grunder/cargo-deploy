@@ -2,11 +2,15 @@ use std::{fs, path::Path, process::Command};
 
 use anyhow::{Context, Result, ensure};
 
-use crate::{plan::Destination, process, remote};
+use crate::{
+    plan::Destination,
+    process,
+    remote::{self, Location, Remote},
+};
 
-pub fn copy_remote(
-    host: &str,
-    identity: Option<&Path>,
+/// Retrieve a builder's artifact into a local file.
+pub fn retrieve(
+    remote: &Remote,
     source: &Path,
     destination: &Path,
     verbose: bool,
@@ -19,10 +23,11 @@ pub fn copy_remote(
     let mut command = Command::new("scp");
     command
         .args(["-s", "-B"])
-        .args(remote::options(identity)?)
+        .args(remote.options()?)
         .arg("--")
         .arg(format!(
-            "{host}:{}",
+            "{}:{}",
+            remote.host,
             literal_sftp_path(
                 source
                     .to_str()
@@ -31,7 +36,7 @@ pub fn copy_remote(
         ))
         .arg(destination);
     process::output(&mut command, verbose).with_context(|| {
-        format!("retrieve {} from {host}", source.display())
+        format!("retrieve {} from {}", source.display(), remote.host)
     })?;
     Ok(())
 }
@@ -48,16 +53,25 @@ fn literal_sftp_path(path: &str) -> String {
     literal
 }
 
+/// Atomically replace `binary` in the destination's directory with the
+/// local file `source`.
 pub fn install(
     destination: &Destination,
     binary: &str,
     source: &Path,
     verbose: bool,
 ) -> Result<()> {
-    if destination.host == "local" {
-        return local(&destination.directory, binary, source);
+    match &destination.location {
+        Location::Local => local(&destination.directory, binary, source),
+        Location::Remote(remote) => remote_install(
+            remote,
+            &destination.directory,
+            binary,
+            source,
+            verbose,
+        )
+        .with_context(|| format!("install on {}", destination.name)),
     }
-    remote_install(destination, binary, source, verbose)
 }
 
 #[cfg(unix)]
@@ -96,13 +110,14 @@ fn local(directory: &Path, binary: &str, source: &Path) -> Result<()> {
 }
 
 fn remote_install(
-    destination: &Destination,
+    remote: &Remote,
+    directory: &Path,
     binary: &str,
     source: &Path,
     verbose: bool,
 ) -> Result<()> {
     // A single SSH session owns the temporary file and traps transfer failures.
-    let directory = remote::path(&destination.directory)?;
+    let directory = remote::path(directory)?;
     let binary = remote::quote(binary);
     let file = fs::File::open(source)
         .with_context(|| format!("open artifact {}", source.display()))?;
@@ -111,20 +126,12 @@ fn remote_install(
     let script = format!(
         "set -eu; dir={directory}; mkdir -p \"$dir\"; cd -P \"$dir\"; tmp=$(mktemp .cargo-deploy-XXXXXXXXXX); trap 'rm -f \"$tmp\"' EXIT; trap 'exit 1' HUP INT TERM; cat > \"$tmp\"; test \"$(wc -c < \"$tmp\" | tr -d ' ')\" = {expected}; chmod 755 \"$tmp\"; test ! -d {binary}; mv -f \"$tmp\" {binary}"
     );
-    let mut command = remote::command(
-        &destination.host,
-        destination.identity_file.as_deref(),
-        &script,
-    )?;
+    let mut command = remote.command(&script)?;
     process::show(&command, verbose);
-    let output = command
-        .stdin(file)
-        .output()
-        .with_context(|| format!("install on {}", destination.name))?;
+    let output = command.stdin(file).output().context("start ssh")?;
     ensure!(
         output.status.success(),
-        "install on {} failed ({}): {}",
-        destination.name,
+        "ssh exited with {}: {}",
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );

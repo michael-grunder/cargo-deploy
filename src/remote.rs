@@ -1,42 +1,118 @@
-use std::{ffi::OsString, path::Path, process::Command};
+use std::{
+    ffi::OsString,
+    fmt,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use anyhow::{Context, Result, ensure};
 
 use crate::{config, process};
 
-pub const SSH_OPTIONS: &[&str] = &[
+/// The configured host value that bypasses SSH entirely.
+pub const LOCAL: &str = "local";
+
+const SSH_OPTIONS: &[&str] = &[
     "-oBatchMode=yes",
     "-oConnectTimeout=15",
     "-oServerAliveInterval=15",
     "-oServerAliveCountMax=3",
 ];
 
-pub fn options(identity: Option<&Path>) -> Result<Vec<OsString>> {
-    let mut options: Vec<_> = SSH_OPTIONS.iter().map(OsString::from).collect();
-    if let Some(identity) = identity {
-        let identity = config::local_path(identity)?;
-        ensure!(
-            identity.is_file(),
-            "SSH identity file does not exist or is not a file: {}",
-            identity.display()
-        );
-        options.push("-i".into());
-        options.push(identity.into_os_string());
-    }
-    Ok(options)
+/// Add rustup's usual location without sourcing arbitrary interactive scripts.
+pub const CARGO_PATH: &str = "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH;";
+
+/// Where a builder runs or a destination installs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Location {
+    Local,
+    Remote(Remote),
 }
 
-pub fn rsync_shell(identity: Option<&Path>) -> Result<String> {
-    let mut command = String::from("ssh");
-    for argument in options(identity)? {
-        command.push(' ');
-        command.push_str(&quote(
-            argument
-                .to_str()
-                .context("SSH arguments for rsync must be UTF-8")?,
-        ));
+impl Location {
+    /// Configuration validation rejects identity files for local hosts, so
+    /// dropping one here never discards a user's setting.
+    pub fn new(host: &str, identity_file: Option<&Path>) -> Self {
+        if host == LOCAL {
+            Self::Local
+        } else {
+            Self::Remote(Remote {
+                host: host.to_owned(),
+                identity_file: identity_file.map(Path::to_path_buf),
+            })
+        }
     }
-    Ok(command)
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Local => f.write_str(LOCAL),
+            Self::Remote(remote) => f.write_str(&remote.host),
+        }
+    }
+}
+
+/// An SSH endpoint: a validated host plus an optional local identity file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Remote {
+    pub host: String,
+    pub identity_file: Option<PathBuf>,
+}
+
+impl Remote {
+    /// Shared SSH options, also used for scp.
+    pub fn options(&self) -> Result<Vec<OsString>> {
+        let mut options: Vec<_> =
+            SSH_OPTIONS.iter().map(OsString::from).collect();
+        if let Some(identity) = &self.identity_file {
+            let identity = config::local_path(identity)?;
+            ensure!(
+                identity.is_file(),
+                "SSH identity file does not exist or is not a file: {}",
+                identity.display()
+            );
+            options.push("-i".into());
+            options.push(identity.into_os_string());
+        }
+        Ok(options)
+    }
+
+    /// The `rsync -e` value. rsync splits it into words itself, so every
+    /// option is quoted for its tokenizer.
+    pub fn rsync_shell(&self) -> Result<String> {
+        let mut command = String::from("ssh");
+        for argument in self.options()? {
+            command.push(' ');
+            command.push_str(&quote(
+                argument
+                    .to_str()
+                    .context("SSH arguments for rsync must be UTF-8")?,
+            ));
+        }
+        Ok(command)
+    }
+
+    /// Force POSIX syntax even when the user's login shell is fish or csh.
+    pub fn command(&self, script: &str) -> Result<Command> {
+        // Brackets are required by scp/rsync, but ssh expects a bare IPv6
+        // address.
+        let host = self.host.replace(['[', ']'], "");
+        let mut command = Command::new("ssh");
+        command
+            .args(self.options()?)
+            .arg("--")
+            .arg(host)
+            .arg(format!("sh -c {}", quote(script)));
+        Ok(command)
+    }
+
+    /// Run a script and return its stdout.
+    pub fn run(&self, script: &str, verbose: bool) -> Result<String> {
+        let result = process::output(&mut self.command(script)?, verbose)
+            .with_context(|| format!("SSH host {}", self.host))?;
+        String::from_utf8(result.stdout).context("remote response is not UTF-8")
+    }
 }
 
 /// A single POSIX shell word, including empty strings and embedded quotes.
@@ -44,6 +120,8 @@ pub fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
+/// A shell expression for a remote path. `~` and `~/` expand against the
+/// remote `$HOME`, never the local environment.
 pub fn path(path: &Path) -> Result<String> {
     let value = path.to_str().context("remote paths must be UTF-8")?;
     ensure!(!value.contains('\0'), "NUL in remote path");
@@ -69,38 +147,6 @@ pub fn words(values: &[String]) -> String {
         .join(" ")
 }
 
-/// Force POSIX syntax even when the user's login shell is fish or csh.
-pub fn command(
-    host: &str,
-    identity: Option<&Path>,
-    script: &str,
-) -> Result<Command> {
-    // Brackets are required by scp/rsync, but ssh expects a bare IPv6 address.
-    let host = host.replace(['[', ']'], "");
-    let mut command = Command::new("ssh");
-    command
-        .args(options(identity)?)
-        .arg("--")
-        .arg(host)
-        .arg(format!("sh -c {}", quote(script)));
-    Ok(command)
-}
-
-pub fn run(
-    host: &str,
-    identity: Option<&Path>,
-    script: &str,
-    verbose: bool,
-) -> Result<String> {
-    let result =
-        process::output(&mut command(host, identity, script)?, verbose)
-            .with_context(|| format!("SSH host {host}"))?;
-    String::from_utf8(result.stdout).context("remote response is not UTF-8")
-}
-
-/// Add rustup's usual location without sourcing arbitrary interactive scripts.
-pub const CARGO_PATH: &str = "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH;";
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,8 +169,12 @@ mod tests {
         let paths = std::iter::once(directory.path().to_path_buf())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))
             .collect::<Vec<_>>();
+        let remote = Remote {
+            host: "unused".into(),
+            identity_file: Some(identity.clone()),
+        };
         let output = Command::new("rsync")
-            .args(["-e", &rsync_shell(Some(&identity)).unwrap(), "--"])
+            .args(["-e", &remote.rsync_shell().unwrap(), "--"])
             .arg(&identity)
             .arg("unused:/destination")
             .env("PATH", std::env::join_paths(paths).unwrap())
@@ -139,6 +189,15 @@ mod tests {
             arguments[index + 1],
             identity.as_os_str().as_encoded_bytes()
         );
+    }
+
+    #[test]
+    fn only_the_literal_local_host_is_local() {
+        assert_eq!(Location::new(LOCAL, None), Location::Local);
+        assert!(matches!(
+            Location::new("localhost", None),
+            Location::Remote(_)
+        ));
     }
 
     #[test]

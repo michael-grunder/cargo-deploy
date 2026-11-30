@@ -6,96 +6,40 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use ignore::WalkBuilder;
 use tempfile::NamedTempFile;
 
 use crate::project::Project;
 
+/// The workspace files and directories synchronized to remote builders.
 pub struct Sources {
     paths: BTreeSet<PathBuf>,
 }
 
 impl Sources {
     pub fn discover(project: &Project) -> Result<Self> {
-        let root = project.root.clone();
-        let target = project.target_dir.clone();
-        let mut paths = BTreeSet::new();
-        let walker = WalkBuilder::new(&root)
-            .hidden(false)
-            .require_git(false)
-            .follow_links(false)
-            .filter_entry(move |entry| !excluded(entry.path(), &root, &target))
-            .build();
-        for entry in walker {
-            let entry = entry.context("read workspace source tree")?;
-            if let Some(error) = entry.error() {
-                anyhow::bail!("invalid ignore rules: {error}");
-            }
-            if entry.depth() > 0 {
-                paths.insert(entry.into_path());
-            }
-        }
-        // Git's tracked files take precedence over ignore rules, but never secrets.
-        if project
-            .root
-            .ancestors()
-            .any(|p| p.join(".git").is_file() || p.join(".git/HEAD").is_file())
-        {
-            let output = Command::new("git")
-                .current_dir(&project.root)
-                .args(["ls-files", "--cached", "-z", "--", "."])
-                .output()
-                .context("list tracked sources with git")?;
-            ensure!(
-                output.status.success(),
-                "git ls-files failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            for name in
-                output.stdout.split(|b| *b == 0).filter(|b| !b.is_empty())
+        let root = &project.root;
+        let target = &project.target_dir;
+        let mut paths = walk(root, target)?;
+        // Git's tracked files take precedence over ignore rules, but never
+        // over the secret and cache exclusions.
+        for path in tracked_files(root)? {
+            if fs::symlink_metadata(&path).is_ok()
+                && !excluded(&path, root, target)
             {
-                let name = std::str::from_utf8(name).context(
-                    "non-UTF-8 source paths are unsupported for remote sync",
-                )?;
-                let path = project.root.join(name);
-                if fs::symlink_metadata(&path).is_ok()
-                    && !excluded(&path, &project.root, &project.target_dir)
-                {
-                    paths.insert(path);
-                }
+                paths.insert(path);
             }
         }
+        // rsync filters need every ancestor directory of an included file.
         let files: Vec<_> = paths.iter().cloned().collect();
         for path in files {
-            for parent in
-                path.ancestors().skip(1).take_while(|p| *p != project.root)
-            {
+            for parent in path.ancestors().skip(1).take_while(|p| p != root) {
                 paths.insert(parent.to_path_buf());
             }
         }
         for path in &paths {
-            let metadata = fs::symlink_metadata(path).with_context(|| {
-                format!("inspect source {}", path.display())
-            })?;
-            if metadata.is_symlink() {
-                let resolved = path.canonicalize().with_context(|| {
-                    format!("resolve source symlink {}", path.display())
-                })?;
-                ensure!(
-                    resolved.starts_with(&project.root)
-                        && paths.contains(&resolved)
-                        && resolved.is_file(),
-                    "source symlink must point to an included workspace file: {}",
-                    path.display()
-                );
-            } else {
-                ensure!(
-                    metadata.is_file() || metadata.is_dir(),
-                    "unsupported source file type: {}",
-                    path.display()
-                );
-            }
+            validate_entry(path, root, &paths)?;
         }
         for required in &project.inputs {
             ensure!(
@@ -128,6 +72,91 @@ impl Sources {
         file.flush()?;
         Ok(file)
     }
+}
+
+/// Files and directories not excluded by ignore rules or `excluded`.
+fn walk(root: &Path, target: &Path) -> Result<BTreeSet<PathBuf>> {
+    let (filter_root, filter_target) = (root.to_owned(), target.to_owned());
+    let walker = WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(false)
+        .follow_links(false)
+        .filter_entry(move |entry| {
+            !excluded(entry.path(), &filter_root, &filter_target)
+        })
+        .build();
+    let mut paths = BTreeSet::new();
+    for entry in walker {
+        let entry = entry.context("read workspace source tree")?;
+        if let Some(error) = entry.error() {
+            bail!("invalid ignore rules: {error}");
+        }
+        if entry.depth() > 0 {
+            paths.insert(entry.into_path());
+        }
+    }
+    Ok(paths)
+}
+
+/// Files tracked by Git beneath `root`, or nothing outside a repository.
+fn tracked_files(root: &Path) -> Result<Vec<PathBuf>> {
+    let in_repository = root
+        .ancestors()
+        .any(|p| p.join(".git").is_file() || p.join(".git/HEAD").is_file());
+    if !in_repository {
+        return Ok(Vec::new());
+    }
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["ls-files", "--cached", "-z", "--", "."])
+        .output()
+        .context("list tracked sources with git")?;
+    ensure!(
+        output.status.success(),
+        "git ls-files failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let name = std::str::from_utf8(name).context(
+                "non-UTF-8 source paths are unsupported for remote sync",
+            )?;
+            Ok(root.join(name))
+        })
+        .collect()
+}
+
+/// Only regular files, directories, and symlinks to included workspace files
+/// can be synchronized faithfully.
+fn validate_entry(
+    path: &Path,
+    root: &Path,
+    paths: &BTreeSet<PathBuf>,
+) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)
+        .with_context(|| format!("inspect source {}", path.display()))?;
+    if metadata.is_symlink() {
+        let resolved = path.canonicalize().with_context(|| {
+            format!("resolve source symlink {}", path.display())
+        })?;
+        ensure!(
+            resolved.starts_with(root)
+                && paths.contains(&resolved)
+                && resolved.is_file(),
+            "source symlink must point to an included workspace file: {}",
+            path.display()
+        );
+    } else {
+        ensure!(
+            metadata.is_file() || metadata.is_dir(),
+            "unsupported source file type: {}",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 fn escape_pattern(value: &str) -> String {

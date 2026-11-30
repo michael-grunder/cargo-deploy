@@ -525,6 +525,23 @@ fn synchronization_and_retrieval_failures_skip_installations_but_allow_retry() {
 }
 
 #[test]
+fn local_failure_before_synchronization_releases_remote_lock() {
+    let fixture = Fixture::new(REMOTE);
+    let unsupported = fixture.project.join("new\nline.txt");
+    fs::write(&unsupported, "").unwrap();
+    let output = fixture.output(&[]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("newline"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(fixture.events("rsync"), Vec::<Value>::new());
+    fs::remove_file(unsupported).unwrap();
+    assert_ok(&fixture.output(&[]));
+}
+
+#[test]
 fn uncertain_remote_build_completion_keeps_lock_and_blocks_resynchronization() {
     let fixture = Fixture::new(REMOTE);
     let output = fixture

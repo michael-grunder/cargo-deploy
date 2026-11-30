@@ -7,6 +7,8 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
+use crate::remote::{LOCAL, Location};
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -57,6 +59,38 @@ pub struct HostConfig {
     pub host: Option<String>,
     pub identity_file: Option<PathBuf>,
     pub install_dir: Option<PathBuf>,
+}
+
+impl Builder {
+    pub fn location(&self) -> Location {
+        Location::new(&self.host, self.identity_file.as_deref())
+    }
+
+    pub fn build_dir<'a>(&'a self, defaults: &'a Defaults) -> &'a Path {
+        self.build_dir.as_deref().unwrap_or(&defaults.build_dir)
+    }
+
+    /// The executable and leading arguments, before deployment arguments.
+    pub fn command(&self) -> Vec<String> {
+        self.command
+            .clone()
+            .unwrap_or_else(|| vec!["cargo".into(), "build".into()])
+    }
+}
+
+impl HostConfig {
+    /// The SSH host, which defaults to the destination's configured name.
+    pub fn address<'a>(&'a self, name: &'a str) -> &'a str {
+        self.host.as_deref().unwrap_or(name)
+    }
+
+    pub fn location(&self, name: &str) -> Location {
+        Location::new(self.address(name), self.identity_file.as_deref())
+    }
+
+    pub fn install_dir<'a>(&'a self, defaults: &'a Defaults) -> &'a Path {
+        self.install_dir.as_deref().unwrap_or(&defaults.install_dir)
+    }
 }
 
 pub fn home() -> Result<PathBuf> {
@@ -134,7 +168,7 @@ fn validate_identity(identity: Option<&Path>, host: &str) -> Result<()> {
     if let Some(path) = identity {
         validate_path(path).context("invalid identity-file")?;
         ensure!(
-            host != "local",
+            host != LOCAL,
             "identity-file cannot be used with host = local"
         );
     }
@@ -146,7 +180,13 @@ impl Config {
         let input = fs::read_to_string(path).with_context(|| {
             format!("read configuration {}", path.display())
         })?;
-        let config: Self = toml::from_str(&input).with_context(|| {
+        Self::parse(&input, path)
+    }
+
+    /// Parse and validate configuration text; `path` is used only for
+    /// error context.
+    pub fn parse(input: &str, path: &Path) -> Result<Self> {
+        let config: Self = toml::from_str(input).with_context(|| {
             format!("parse configuration {}", path.display())
         })?;
         config.validate().with_context(|| {
@@ -166,7 +206,8 @@ impl Config {
             validate_identity(builder.identity_file.as_deref(), &builder.host)
                 .with_context(|| format!("builder {name}"))?;
             if let Some(path) = &builder.build_dir {
-                validate_path(path)?;
+                validate_path(path)
+                    .with_context(|| format!("builder {name}: build-dir"))?;
             }
             if let Some(target) = &builder.target {
                 validate_word(target, "target")?;
@@ -184,20 +225,18 @@ impl Config {
         }
         for (name, host) in &self.hosts {
             validate_word(name, "host name")?;
-            validate_host(host.host.as_deref().unwrap_or(name))
+            let address = host.address(name);
+            validate_host(address).with_context(|| format!("host {name}"))?;
+            validate_identity(host.identity_file.as_deref(), address)
                 .with_context(|| format!("host {name}"))?;
-            validate_identity(
-                host.identity_file.as_deref(),
-                host.host.as_deref().unwrap_or(name),
-            )
-            .with_context(|| format!("host {name}"))?;
             ensure!(
                 self.builders.contains_key(&host.builder),
                 "host {name}: unknown builder {:?}",
                 host.builder
             );
             if let Some(path) = &host.install_dir {
-                validate_path(path)?;
+                validate_path(path)
+                    .with_context(|| format!("host {name}: install-dir"))?;
             }
         }
         for (group, hosts) in &self.groups {

@@ -1,5 +1,6 @@
 use crate::{config::Config, output};
 
+/// `cargo deploy list`: a table of destinations and groups.
 pub fn run(config: &Config) {
     output::heading(&format!("Deployment targets ({})", config.hosts.len()));
     if config.hosts.is_empty() {
@@ -15,14 +16,10 @@ pub fn run(config: &Config) {
             let builder = &config.builders[&host.builder];
             [
                 name.clone(),
-                host.host.as_ref().unwrap_or(name).clone(),
+                host.address(name).to_owned(),
                 host.builder.clone(),
                 builder.target.as_deref().unwrap_or("native").into(),
-                host.install_dir
-                    .as_ref()
-                    .unwrap_or(&config.defaults.install_dir)
-                    .display()
-                    .to_string(),
+                host.install_dir(&config.defaults).display().to_string(),
             ]
         })
         .collect();
@@ -45,5 +42,27 @@ pub fn run(config: &Config) {
             .map(|(name, hosts)| [name.clone(), hosts.join(", ")])
             .collect();
         output::table(["GROUP", "TARGETS"], &groups);
+    }
+}
+
+/// `--list-hosts`: one plain line per destination.
+pub fn hosts(config: &Config) {
+    for (name, host) in &config.hosts {
+        println!(
+            "{name:<16} builder={:<16} host={}",
+            host.builder,
+            host.address(name)
+        );
+    }
+}
+
+/// `--list-builders`: one plain line per builder.
+pub fn builders(config: &Config) {
+    for (name, builder) in &config.builders {
+        println!(
+            "{name:<16} host={:<16} target={}",
+            builder.host,
+            builder.target.as_deref().unwrap_or("native")
+        );
     }
 }

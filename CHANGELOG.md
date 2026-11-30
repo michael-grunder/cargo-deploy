@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A local failure before source synchronization starts, such as a source
+  filename containing a newline, no longer leaves a stale remote workspace
+  lock that blocks later deployments.
+- Invalid `build-dir` and `install-dir` values now name the builder or host
+  they belong to.
 - Source synchronization and environment checks support macOS's bundled
   rsync 2.6.9 and openrsync without requiring `--protect-args`, while keeping
   remote paths safely quoted and deletion confined to the source directory.

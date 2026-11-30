@@ -11,7 +11,7 @@ use crate::{
     cli::Add,
     config::{self, Config},
     output::{self, Status},
-    remote,
+    remote::{self, Remote},
 };
 
 #[derive(Debug)]
@@ -25,7 +25,7 @@ struct Machine {
 pub fn run(options: &Add, path: &Path, verbose: bool) -> Result<()> {
     config::validate_host(&options.ssh_host)?;
     ensure!(
-        options.ssh_host != "local",
+        options.ssh_host != remote::LOCAL,
         "add expects an SSH host; configure host = 'local' manually for local builds"
     );
     let name = options.name.as_deref().unwrap_or(&options.ssh_host);
@@ -93,7 +93,11 @@ fn probe(
         "set -eu; {} printf 'cargo-deploy-os='; uname -s; printf 'cargo-deploy-arch='; uname -m; if info=$(rustc -vV 2>/dev/null); then printf '%s\\n' \"$info\"; fi; if cargo --version >/dev/null 2>&1; then echo cargo-deploy-cargo=yes; else echo cargo-deploy-cargo=no; fi",
         remote::CARGO_PATH
     );
-    parse_probe(&remote::run(host, identity, &script, verbose)?)
+    let remote = Remote {
+        host: host.to_owned(),
+        identity_file: identity.map(Path::to_path_buf),
+    };
+    parse_probe(&remote.run(&script, verbose)?)
         .with_context(|| format!("detect platform on {host}"))
 }
 
@@ -143,6 +147,7 @@ fn parse_probe(output: &str) -> Result<Machine> {
     })
 }
 
+/// Load configuration for editing; a missing file is an empty configuration.
 fn load(path: &Path) -> Result<(Option<String>, Config)> {
     let input = match fs::read_to_string(path) {
         Ok(input) => Some(input),
@@ -153,11 +158,7 @@ fn load(path: &Path) -> Result<(Option<String>, Config)> {
             });
         }
     };
-    let config: Config = toml::from_str(input.as_deref().unwrap_or(""))
-        .with_context(|| format!("parse configuration {}", path.display()))?;
-    config.validate().with_context(|| {
-        format!("validate configuration {}", path.display())
-    })?;
+    let config = Config::parse(input.as_deref().unwrap_or(""), path)?;
     Ok((input, config))
 }
 

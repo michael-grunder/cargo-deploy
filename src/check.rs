@@ -3,7 +3,7 @@ use std::{
     env,
     ffi::OsStr,
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     thread,
 };
@@ -13,80 +13,60 @@ use anyhow::{Context, Result, ensure};
 use crate::{
     config::{self, Config},
     output::{self, Status, status},
-    process, remote,
+    process,
+    remote::{self, Location, Remote},
 };
 
+/// Maximum concurrent remote check sessions.
+const CHECK_FAN_OUT: usize = 8;
+
+/// Check selected destinations and their builders. Remote checks are
+/// combined into one SSH session per distinct endpoint.
 pub fn run(
     config: &Config,
     selected: &BTreeSet<String>,
     verbose: bool,
 ) -> Result<()> {
     ensure!(!selected.is_empty(), "no deployment hosts selected");
-    let mut checks: BTreeMap<(String, Option<PathBuf>), Vec<String>> =
-        BTreeMap::new();
+    let mut checks: BTreeMap<Remote, Vec<String>> = BTreeMap::new();
     let mut builders = BTreeSet::new();
     for name in selected {
         let destination = &config.hosts[name];
-        let host = destination.host.as_deref().unwrap_or(name);
-        let directory = destination
-            .install_dir
-            .as_ref()
-            .unwrap_or(&config.defaults.install_dir);
-        if host == "local" {
-            accessible(&config::local_path(directory)?)?;
-        } else {
-            checks
-                .entry((host.into(), destination.identity_file.clone()))
+        let directory = destination.install_dir(&config.defaults);
+        match destination.location(name) {
+            Location::Local => accessible(&config::local_path(directory)?)?,
+            Location::Remote(remote) => checks
+                .entry(remote)
                 .or_default()
-                .push(directory_check(directory)?);
+                .push(directory_check(directory)?),
         }
         builders.insert(&destination.builder);
     }
     let mut needs_transfer = false;
     for name in builders {
         let builder = &config.builders[name];
-        let program =
-            builder.command.as_ref().map_or("cargo", |c| c[0].as_str());
-        if builder.host == "local" {
-            available(&process::cargo())?;
-            if program != "cargo" {
-                available(OsStr::new(program))?;
-            }
-            process::output(
-                Command::new(process::cargo()).arg("--version"),
-                verbose,
-            )?;
-            if let Some(target) = &builder.target {
-                let result = process::output(
-                    Command::new("rustc").args([
-                        "--print",
-                        "target-libdir",
-                        "--target",
-                        target,
-                    ]),
+        let command = builder.command();
+        // Validation guarantees a nonempty command.
+        let program = command[0].as_str();
+        match builder.location() {
+            Location::Local => {
+                check_local_builder(
+                    program,
+                    builder.target.as_deref(),
                     verbose,
                 )?;
-                let path = String::from_utf8(result.stdout)?;
-                ensure!(
-                    has_core(Path::new(path.trim())),
-                    "local Rust target {target} is not installed"
-                );
+                status(Status::Ok, name, "local builder prerequisites");
             }
-            status(Status::Ok, name, "local builder prerequisites");
-        } else {
-            needs_transfer = true;
-            let scripts = checks
-                .entry((builder.host.clone(), builder.identity_file.clone()))
-                .or_default();
-            scripts.push(format!("command -v cargo >/dev/null; command -v {} >/dev/null; command -v rsync >/dev/null; rsync --version", remote::quote(program)));
-            scripts.push(directory_check(
-                builder
-                    .build_dir
-                    .as_ref()
-                    .unwrap_or(&config.defaults.build_dir),
-            )?);
-            if let Some(target) = &builder.target {
-                scripts.push(format!("lib=$(rustc --print target-libdir --target {}); found=false; for file in \"$lib\"/libcore-*.rlib; do if test -f \"$file\"; then found=true; fi; done; if test \"$found\" != true; then echo {} >&2; exit 1; fi", remote::quote(target), remote::quote(&format!("Rust target {target} is not installed"))));
+            Location::Remote(remote) => {
+                needs_transfer = true;
+                let scripts = checks.entry(remote).or_default();
+                scripts.push(format!("command -v cargo >/dev/null; command -v {} >/dev/null; command -v rsync >/dev/null; rsync --version", remote::quote(program)));
+                scripts.push(directory_check(
+                    builder.build_dir(&config.defaults),
+                )?);
+                if let Some(target) = &builder.target {
+                    scripts.push(format!("lib=$(rustc --print target-libdir --target {}); found=false; for file in \"$lib\"/libcore-*.rlib; do if test -f \"$file\"; then found=true; fi; done; if test \"$found\" != true; then echo {} >&2; exit 1; fi", remote::quote(target), remote::quote(&format!("Rust target {target} is not installed"))));
+                }
             }
         }
     }
@@ -101,21 +81,50 @@ pub fn run(
     run_remote_checks(checks, verbose)
 }
 
+fn check_local_builder(
+    program: &str,
+    target: Option<&str>,
+    verbose: bool,
+) -> Result<()> {
+    available(&process::cargo())?;
+    if program != "cargo" {
+        available(OsStr::new(program))?;
+    }
+    process::output(Command::new(process::cargo()).arg("--version"), verbose)?;
+    if let Some(target) = target {
+        let result = process::output(
+            Command::new("rustc").args([
+                "--print",
+                "target-libdir",
+                "--target",
+                target,
+            ]),
+            verbose,
+        )?;
+        let path = String::from_utf8(result.stdout)
+            .context("rustc target-libdir is not UTF-8")?;
+        ensure!(
+            has_core(Path::new(path.trim())),
+            "local Rust target {target} is not installed"
+        );
+    }
+    Ok(())
+}
+
 fn run_remote_checks(
-    checks: BTreeMap<(String, Option<PathBuf>), Vec<String>>,
+    checks: BTreeMap<Remote, Vec<String>>,
     verbose: bool,
 ) -> Result<()> {
     let checks: Vec<_> = checks.into_iter().collect();
     let mut failures = 0;
-    for chunk in checks.chunks(8) {
+    for chunk in checks.chunks(CHECK_FAN_OUT) {
         thread::scope(|scope| {
+            // Spawn the bounded batch before waiting for any check.
             let workers: Vec<_> = chunk
                 .iter()
-                .map(|((host, identity), scripts)| {
+                .map(|(remote, scripts)| {
                     scope.spawn(move || {
-                        remote::run(
-                            host,
-                            identity.as_deref(),
+                        remote.run(
                             &format!(
                                 "set -eu; {} {}",
                                 remote::CARGO_PATH,
@@ -126,20 +135,22 @@ fn run_remote_checks(
                     })
                 })
                 .collect();
-            for (((host, _), _), worker) in chunk.iter().zip(workers) {
+            for ((remote, _), worker) in chunk.iter().zip(workers) {
                 match worker.join().unwrap_or_else(|_| {
                     Err(anyhow::anyhow!("check worker panicked"))
                 }) {
-                    Ok(_) => {
-                        status(
-                            Status::Ok,
-                            host,
-                            "connectivity and prerequisites",
-                        );
-                    }
+                    Ok(_) => status(
+                        Status::Ok,
+                        &remote.host,
+                        "connectivity and prerequisites",
+                    ),
                     Err(error) => {
                         failures += 1;
-                        status(Status::Fail, host, &format!("{error:#}"));
+                        status(
+                            Status::Fail,
+                            &remote.host,
+                            &format!("{error:#}"),
+                        );
                     }
                 }
             }

@@ -1,30 +1,37 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Result, ensure};
 
 use crate::{
     cli::Cli,
-    config::{self, Builder, Config},
+    config::{self, Config},
     output,
-    project::Project,
-    remote,
+    project::{Project, project_id},
+    remote::{self, Location},
 };
 
 #[derive(Debug)]
 pub struct Destination {
     pub name: String,
-    pub host: String,
-    pub identity_file: Option<PathBuf>,
+    pub location: Location,
+    /// Already expanded for local destinations; remote destinations keep `~`
+    /// for expansion by the remote shell.
     pub directory: PathBuf,
 }
 
+/// One build on one builder, shared by every destination assigned to it.
 #[derive(Debug)]
 pub struct Job {
     pub name: String,
-    pub builder: Builder,
+    pub location: Location,
+    pub target: Option<String>,
+    /// The complete build command line, including deployment arguments.
+    pub command: Vec<String>,
+    /// The persistent workspace on a remote builder; unused for local builds,
+    /// which reuse the project's own target directory.
     pub directory: PathBuf,
     pub destinations: Vec<Destination>,
 }
@@ -32,7 +39,6 @@ pub struct Job {
 #[derive(Debug)]
 pub struct Plan {
     pub jobs: Vec<Job>,
-    pub arguments: Vec<String>,
 }
 
 impl Plan {
@@ -42,48 +48,56 @@ impl Plan {
         project: &Project,
         cli: &Cli,
     ) -> Result<Self> {
-        let mut jobs: BTreeMap<String, Job> = BTreeMap::new();
         ensure!(!selected.is_empty(), "no deployment hosts selected");
+        let arguments = build_arguments(config, project, cli)?;
+        let mut jobs: BTreeMap<&str, Job> = BTreeMap::new();
         for name in selected {
             let host = &config.hosts[name];
-            let builder = &config.builders[&host.builder];
-            let job = jobs.entry(host.builder.clone()).or_insert_with(|| Job {
-                name: host.builder.clone(),
-                builder: builder.clone(),
-                directory: builder
-                    .build_dir
-                    .as_ref()
-                    .unwrap_or(&config.defaults.build_dir)
-                    .join(format!(
+            let job = jobs.entry(&host.builder).or_insert_with(|| {
+                let builder = &config.builders[&host.builder];
+                let mut command = builder.command();
+                command.extend_from_slice(&arguments);
+                if let Some(target) = &builder.target {
+                    command.extend(["--target".into(), target.clone()]);
+                }
+                // Hashing the builder name keeps the directory shell-safe;
+                // the `project-` prefix preserves the existing cache layout.
+                let directory =
+                    builder.build_dir(&config.defaults).join(format!(
                         "{}-{}",
                         project.id,
-                        crate::project::project_id(std::path::Path::new(
-                            &host.builder
-                        ))
-                    )),
-                destinations: vec![],
+                        project_id(Path::new(&host.builder))
+                    ));
+                Job {
+                    name: host.builder.clone(),
+                    location: builder.location(),
+                    target: builder.target.clone(),
+                    command,
+                    directory,
+                    destinations: vec![],
+                }
             });
-            let address = host.host.as_deref().unwrap_or(name).to_owned();
-            let directory = host
-                .install_dir
-                .as_ref()
-                .unwrap_or(&config.defaults.install_dir);
-            let directory = if address == "local" {
-                config::local_path(directory)?
-            } else {
-                directory.clone()
+            let location = host.location(name);
+            let directory = host.install_dir(&config.defaults);
+            let directory = match location {
+                Location::Local => config::local_path(directory)?,
+                Location::Remote(_) => directory.to_path_buf(),
             };
             job.destinations.push(Destination {
                 name: name.clone(),
-                host: address,
-                identity_file: host.identity_file.clone(),
+                location,
                 directory,
             });
         }
         Ok(Self {
             jobs: jobs.into_values().collect(),
-            arguments: build_arguments(config, project, cli)?,
         })
+    }
+
+    pub fn needs_sources(&self) -> bool {
+        self.jobs
+            .iter()
+            .any(|job| matches!(job.location, Location::Remote(_)))
     }
 
     pub fn print(&self, project: &Project) {
@@ -99,54 +113,39 @@ impl Plan {
             println!(
                 "Builder {}: {} (target: {})",
                 job.name,
-                job.builder.host,
-                job.builder.target.as_deref().unwrap_or("native")
+                job.location,
+                job.target.as_deref().unwrap_or("native")
             );
-            if job.builder.host == "local" {
-                println!(
-                    "  Source: {} (local; no sync)",
-                    project.root.display()
-                );
-                println!("  Cache: {}", project.target_dir.display());
-            } else {
-                println!(
-                    "  Sync: {} -> {}:{}/source/",
-                    project.root.display(),
-                    job.builder.host,
-                    job.directory.display()
-                );
-                println!("  Cache: {}/target/", job.directory.display());
+            match &job.location {
+                Location::Local => {
+                    println!(
+                        "  Source: {} (local; no sync)",
+                        project.root.display()
+                    );
+                    println!("  Cache: {}", project.target_dir.display());
+                }
+                Location::Remote(remote) => {
+                    println!(
+                        "  Sync: {} -> {}:{}/source/",
+                        project.root.display(),
+                        remote.host,
+                        job.directory.display()
+                    );
+                    println!("  Cache: {}/target/", job.directory.display());
+                }
             }
-            println!(
-                "  Build: {}",
-                remote::words(&job.arguments(&self.arguments))
-            );
-            for host in &job.destinations {
+            println!("  Build: {}", remote::words(&job.command));
+            for destination in &job.destinations {
                 for bin in &project.bins {
                     println!(
                         "  Install {} ({}): {}",
-                        host.name,
-                        host.host,
-                        host.directory.join(bin).display()
+                        destination.name,
+                        destination.location,
+                        destination.directory.join(bin).display()
                     );
                 }
             }
         }
-    }
-}
-
-impl Job {
-    pub fn arguments(&self, arguments: &[String]) -> Vec<String> {
-        let mut command = self
-            .builder
-            .command
-            .clone()
-            .unwrap_or_else(|| vec!["cargo".into(), "build".into()]);
-        command.extend_from_slice(arguments);
-        if let Some(target) = &self.builder.target {
-            command.extend(["--target".into(), target.clone()]);
-        }
-        command
     }
 }
 
@@ -223,23 +222,25 @@ mod tests {
         .unwrap();
         assert_eq!(plan.jobs.len(), 2);
         assert_eq!(plan.jobs[0].destinations.len(), 2);
-        assert!(!plan.arguments.contains(&"--locked".into()));
-        for option in [
-            "--all-features",
-            "--no-default-features",
-            "one,two",
-            "dev",
-            "app",
-        ] {
-            assert!(plan.arguments.contains(&option.into()));
+        assert_eq!(plan.jobs[0].location, Location::Local);
+        assert!(matches!(plan.jobs[1].location, Location::Remote(_)));
+        assert_ne!(plan.jobs[0].directory, plan.jobs[1].directory);
+        for job in &plan.jobs {
+            assert!(!job.command.contains(&"--locked".into()));
+            for option in [
+                "--all-features",
+                "--no-default-features",
+                "one,two",
+                "dev",
+                "app",
+            ] {
+                assert!(job.command.contains(&option.into()));
+            }
+            assert_eq!(&job.command[..2], &["cargo", "build"]);
+            assert_eq!(
+                &job.command[job.command.len() - 2..],
+                ["--target", "same-target"]
+            );
         }
-        assert_eq!(
-            &plan.jobs[0].arguments(&plan.arguments)[..2],
-            &["cargo", "build"]
-        );
-        assert_eq!(
-            plan.jobs[0].arguments(&plan.arguments).last().unwrap(),
-            "same-target"
-        );
     }
 }

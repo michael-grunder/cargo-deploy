@@ -31,26 +31,15 @@ fn run() -> Result<()> {
         list::run(&config);
         return Ok(());
     }
+    // Selection is validated even when only listing configuration.
     let selected = config.select(&cli.host, &cli.group)?;
-    if cli.list_hosts {
-        for (name, host) in &config.hosts {
-            println!(
-                "{name:<16} builder={:<16} host={}",
-                host.builder,
-                host.host.as_deref().unwrap_or(name)
-            );
-        }
-    }
-    if cli.list_builders {
-        for (name, builder) in &config.builders {
-            println!(
-                "{name:<16} host={:<16} target={}",
-                builder.host,
-                builder.target.as_deref().unwrap_or("native")
-            );
-        }
-    }
     if cli.list_hosts || cli.list_builders {
+        if cli.list_hosts {
+            list::hosts(&config);
+        }
+        if cli.list_builders {
+            list::builders(&config);
+        }
         return Ok(());
     }
     if cli.check {
@@ -58,7 +47,8 @@ fn run() -> Result<()> {
     }
     let project = project::Project::discover(&cli)?;
     let plan = plan::Plan::new(&config, &selected, &project, &cli)?;
-    let sources = if plan.jobs.iter().any(|job| job.builder.host != "local") {
+    // Discovered even for dry runs, which report ineligible sources.
+    let sources = if plan.needs_sources() {
         Some(source::Sources::discover(&project)?)
     } else {
         None

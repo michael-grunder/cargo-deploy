@@ -255,43 +255,35 @@ fn collect_dependency_paths(value: &toml::Value, paths: &mut Vec<PathBuf>) {
     for (key, value) in table {
         match key.as_str() {
             "dependencies" | "dev-dependencies" | "build-dependencies"
-            | "replace" => {
-                if let Some(dependencies) = value.as_table() {
-                    for entry in dependencies.values() {
-                        if let Some(path) =
-                            entry.get("path").and_then(toml::Value::as_str)
-                        {
-                            paths.push(PathBuf::from(path));
-                        }
-                    }
-                }
-            }
+            | "replace" => push_paths(value, paths),
             "patch" => {
-                if let Some(registries) = value.as_table() {
-                    for entries in
-                        registries.values().filter_map(toml::Value::as_table)
-                    {
-                        for entry in entries.values() {
-                            if let Some(path) =
-                                entry.get("path").and_then(toml::Value::as_str)
-                            {
-                                paths.push(PathBuf::from(path));
-                            }
-                        }
-                    }
+                for registry in values(value) {
+                    push_paths(registry, paths);
                 }
             }
             "target" => {
-                if let Some(targets) = value.as_table() {
-                    for target in targets.values() {
-                        collect_dependency_paths(target, paths);
-                    }
+                for target in values(value) {
+                    collect_dependency_paths(target, paths);
                 }
             }
             "workspace" => collect_dependency_paths(value, paths),
             _ => {}
         }
     }
+}
+
+/// The `path` of each entry in a dependency table.
+fn push_paths(dependencies: &toml::Value, paths: &mut Vec<PathBuf>) {
+    paths.extend(
+        values(dependencies)
+            .filter_map(|entry| entry.get("path")?.as_str())
+            .map(PathBuf::from),
+    );
+}
+
+/// The values of a TOML table, or nothing for any other value.
+fn values(value: &toml::Value) -> impl Iterator<Item = &toml::Value> {
+    value.as_table().into_iter().flat_map(toml::Table::values)
 }
 
 /// Fixed FNV-1a, independent of Rust's unspecified default hash algorithm.
@@ -344,5 +336,21 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("outside synchronized workspace"));
+    }
+
+    #[test]
+    fn dependency_paths_include_every_manifest_section() {
+        let manifest: toml::Value = toml::from_str(
+            "[dependencies]\na={path='a'}\nreg='1'\n\
+             [build-dependencies]\nb={path='b'}\n\
+             [target.'cfg(unix)'.dev-dependencies]\nc={path='c'}\n\
+             [patch.crates-io]\nd={path='d'}\n\
+             [workspace.dependencies]\ne={path='e'}\n",
+        )
+        .unwrap();
+        let mut paths = Vec::new();
+        collect_dependency_paths(&manifest, &mut paths);
+        paths.sort();
+        assert_eq!(paths, ["a", "b", "c", "d", "e"].map(PathBuf::from));
     }
 }
