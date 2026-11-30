@@ -15,6 +15,7 @@ mod process;
 mod progress;
 mod project;
 mod remote;
+mod remote_lock;
 mod source;
 
 use anyhow::Result;

@@ -45,15 +45,16 @@ GitHub repository is
 [`michael-grunder/cargo-deploy`](https://github.com/michael-grunder/cargo-deploy).
 
 Starting with v0.1.1, use `cargo deploy` in place of `cargo ssh-deploy`.
-Configuration and cache paths are unchanged from v0.1.0.
+The configuration location is unchanged from v0.1.0. See
+[Remote build directories](#remote-build-directories) for cache migration.
 
 ## Prerequisites
 
 **Initiating machine** (where you run `cargo deploy`):
 
 - Cargo, for project discovery.
-- For remote builders or destinations: OpenSSH `ssh` and `scp` with SFTP
-  support (OpenSSH 9 or newer recommended), and rsync.
+- For remote builders or destinations: OpenSSH `ssh`; remote builds also
+  require rsync. Artifact retrieval uses SSH directly.
 
 **Remote builders:**
 
@@ -61,7 +62,8 @@ Configuration and cache paths are unchanged from v0.1.0.
   libraries.
 - rsync, available in the noninteractive SSH environment. rsync 3+, Apple's
   bundled rsync 2.6.9, and openrsync are supported.
-- SFTP enabled, for retrieving artifacts.
+- Perl with its core `Fcntl` module, for OS-managed workspace locks.
+  No Perl packages, remote daemon, or installed cargo-deploy are needed.
 
 **Destinations:** SSH and standard Unix utilities: `sh`, `cat`, `mkdir`,
 `mktemp`, `wc`, `tr`, `chmod`, `mv`, and `rm`.
@@ -233,7 +235,7 @@ options in your SSH configuration.
   directory. Relative local install directories are relative to the
   directory where cargo-ssh-deploy was invoked.
 - `identity-file` always names a file on the initiating machine and is
-  passed to every SSH, scp, and rsync connection for that machine. `~/`
+  passed to every SSH and rsync connection for that machine. `~/`
   expands locally; relative paths are relative to the invoking directory, so
   prefer absolute paths or `~/`. Without it, SSH selects identities from its
   configuration and agent. It cannot be used with `host = "local"`.
@@ -254,7 +256,7 @@ cargo deploy add cthulhu --builder hydra
 | --- | --- |
 | `SSH-HOST` | SSH alias or `user@host`; required. |
 | `--name NAME` | Destination and new-builder name; defaults to `SSH-HOST`. |
-| `-i, --identity-file PATH` | Local identity file to pass to SSH and scp. |
+| `-i, --identity-file PATH` | Local identity file to pass to SSH and rsync. |
 | `--builder NAME` | Assign an existing builder instead of creating one. |
 | `--config PATH`, `-v, --verbose` | Shared options, accepted before or after `add`. |
 
@@ -464,10 +466,12 @@ responsibility.
 Each remote builder keeps a persistent directory beneath `build-dir`:
 
 ```text
-project-<workspace-hash>-project-<builder-name-hash>/
+v2-project-<workspace-hash>-project-<builder-name-hash>/
     source/              synchronized workspace
     target/              persistent CARGO_TARGET_DIR
-    lock/                held from synchronization through artifact retrieval
+    .deploy-reservation  OS lock spanning the deployment job
+    .deploy-operation    OS lock retained by each remote operation
+    .deploy-owner        unique session token; rejects delayed old commands
 ```
 
 The hashes cover the canonical local workspace path and the builder name,
@@ -475,6 +479,22 @@ so independent builders on one machine never share a cache. Moving a
 workspace or renaming a builder starts a new cache. Repeated deployments
 reuse Cargo's incremental artifacts, its registry caches, and rsync's
 incremental transfers.
+
+You can initiate deployments from any configured machine. Checkouts with
+identical absolute workspace paths and builder names share the builder's
+cache; different paths or builder names use separate caches. An active job
+protects its cache from synchronization or cleanup by any other initiator.
+A conflicting deployment reports `workspace locked`; retry after the active
+job finishes. Switching initiators after completion needs no lock cleanup.
+The initiating checkout supplies the sources, including uncommitted changes;
+deployment does not update the other machines' development checkouts.
+
+The `v2-` prefix separates these OS-managed locks from older versions' mkdir
+locks. The first deployment with this version rebuilds in the new cache;
+old caches and stale lock directories are left untouched and are not used.
+`clean` operates on the new cache layout only. Install the updated executable
+on each machine from which you initiate deployments. Older executables use
+the old caches and retain their old interruption behavior.
 
 ### Cleaning build artifacts
 
@@ -507,8 +527,8 @@ remain locally. Remote source and workspace directories remain too.
 Cleanup uses the deployment locks: local cleanup waits for other local
 deployments, while a locked remote builder reports an error. Failures do
 not prevent cleanup of other selected builders, but the command exits
-unsuccessfully if any cleanup fails. A lost SSH session retains the remote
-lock when cleanup completion cannot be confirmed. Avoid running ordinary
+unsuccessfully if any cleanup fails. An interrupted remote cleanup keeps its
+operation lock until the deletion process exits. Avoid running ordinary
 `cargo build` or `cargo clean` concurrently with this command; those commands
 do not honor the deployment lock.
 
@@ -547,22 +567,32 @@ a deployment.
 
 ### Locking
 
-An atomic `mkdir` lock on each remote build directory prevents overlapping
-invocations from synchronizing or building in the same place. Contention
-fails immediately instead of waiting. Remote synchronization and builds
-write completion markers, so a lost SSH session never releases a lock while
-remote work may still be running. Ordinary failures release the lock; a
-killed process or an uncertain remote failure may leave a stale lock (see
-[Troubleshooting](#troubleshooting)).
+Remote jobs hold an OS file lock through synchronization, compilation, and
+artifact retrieval. Each operation also takes its own lock and verifies the
+job's unique session token. This protects against both orphaned work after
+a connection loss and delayed commands from an earlier deployment.
+
+If the coordinator exits or its SSH session closes, its reservation is
+released automatically. Any surviving synchronization, build, retrieval, or
+cleanup process retains an operation lock until it exits. A new deployment
+cannot take over while that work is active. No timestamp, timeout, or PID
+check is used to guess whether a lock is stale. A broken connection that has
+not yet been detected can still hold a live reservation.
+
+Lock files remain on disk; their existence does not mean the cache is
+locked. Never delete `.deploy-reservation` or `.deploy-operation` to unlock
+an active cache: replacing the inode would defeat OS locking. Keep build
+caches on a filesystem supporting `flock` semantics (ordinary local Linux
+and macOS filesystems do).
 
 Local builds sharing a target directory hold an OS file lock until their
 artifacts are snapshotted.
 
 ### Installation
 
-Remote artifacts are retrieved to a local temporary directory with
-SFTP-mode `scp`. Each destination then receives the bytes over SSH into a
-unique temporary file in its install directory. The byte count is verified
+Remote artifacts are streamed over SSH to a local temporary directory
+while holding an operation lock. Each destination then receives the bytes
+over SSH into a unique temporary file in its install directory. The byte count is verified
 and permissions set before an atomic rename, so a failed transfer keeps the
 previous executable and running processes keep their old file. Local
 installation also stages in the destination directory.
@@ -591,11 +621,14 @@ deployments do not touch Cargo's installation bookkeeping. The opt-in
 - **Lockfile error:** `--locked` is the default. Update `Cargo.lock`
   locally, or pass `--unlocked`. Lockfile changes made on a builder stay
   there.
-- **Workspace locked:** find the builder directory in the error or the
-  `--dry-run` plan. Verify that no cargo-ssh-deploy, Cargo, or rsync process is
-  using it, then remove only `lock/sync-complete`, `lock/build-complete`,
-  `lock/clean-complete`, and the empty `lock` directory. Never remove a lock
-  just because it is old.
+- **Workspace locked:** another deployment or surviving remote operation
+  still holds an OS lock. Let it finish, or stop that operation before
+  retrying. Locks release when the owning processes exit; persistent lock
+  files need no removal. Legacy `lock/` directories belong to the old cache
+  layout and do not block this version.
+- **Perl not found:** install the system Perl interpreter on the builder;
+  its core `Fcntl` module supplies the portable locking primitive. Run
+  `cargo deploy --check` to verify builder prerequisites.
 - **Missing artifact:** custom build commands must emit Cargo JSON
   compiler-artifact messages with executable paths and the selected
   package's manifest path.
@@ -631,12 +664,15 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 ```
 
-The test suite needs Python 3, rsync 3+, Git, and standard Unix utilities.
-Tests use isolated temporary directories and mock `ssh`, `scp`, and `cargo`
+The test suite needs Python 3, Perl, rsync 3+, Git, and standard Unix
+utilities.
+Tests use isolated temporary directories and mock `ssh`, `rsync`, and `cargo`
 executables; no network hosts or SSH credentials are needed. Integration
 tests drive the command-line interface, use real rsync behind a mock
 transport, include real local Cargo builds and tracked installations, and
-verify terminal output in a pseudo-terminal.
+verify terminal output in a pseudo-terminal. Lock tests cover killed
+coordinators, orphaned descendants, delayed commands, and safe cache reuse
+between initiators.
 
 The behavioral specification is
 [spec/v1.txt](https://github.com/michael-grunder/cargo-deploy/blob/main/spec/v1.txt).

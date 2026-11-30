@@ -2,9 +2,7 @@
 """Controlled external tools; SSH runs real POSIX scripts in isolated homes."""
 import json
 import os
-import re
 from pathlib import Path
-import shutil
 import select
 import subprocess
 import sys
@@ -113,6 +111,9 @@ if name == 'ssh':
     if host == os.environ.get('LOSE_BUILD') and '--message-format' in script:
         print('controlled lost build connection', file=sys.stderr)
         sys.exit(255)
+    if os.environ.get('FAIL_RETRIEVE') and ' -- run ' in script and 'cat ' in script:
+        print('controlled retrieval failure', file=sys.stderr)
+        sys.exit(1)
     if host == os.environ.get('LOSE_CLEAN') and 'rm -rf ./target' in script:
         print('controlled lost clean connection', file=sys.stderr)
         sys.exit(255)
@@ -153,13 +154,5 @@ if name == 'rsync':
     if os.environ.get('MOCK_LEGACY_RSYNC'):
         args.insert(0, '--protocol=29')
     os.execv(os.environ['REAL_RSYNC'], [os.environ['REAL_RSYNC']] + args)
-
-if name == 'scp':
-    check_identity(args)
-    if os.environ.get('FAIL_RETRIEVE'):
-        print('controlled retrieval failure', file=sys.stderr)
-        sys.exit(1)
-    shutil.copyfile(re.sub(r'\\(.)', r'\1', args[-2].split(':', 1)[1]), args[-1])
-    sys.exit(0)
 
 raise RuntimeError('unknown mock: ' + name)

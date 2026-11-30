@@ -61,7 +61,7 @@ pub struct Remote {
 }
 
 impl Remote {
-    /// Shared SSH options, also used for scp.
+    /// Shared SSH options, also used for rsync.
     pub fn options(&self) -> Result<Vec<OsString>> {
         let mut options: Vec<_> =
             SSH_OPTIONS.iter().map(OsString::from).collect();
@@ -95,7 +95,7 @@ impl Remote {
 
     /// Force POSIX syntax even when the user's login shell is fish or csh.
     pub fn command(&self, script: &str) -> Result<Command> {
-        // Brackets are required by scp/rsync, but ssh expects a bare IPv6
+        // Brackets are required by rsync, but ssh expects a bare IPv6
         // address.
         let host = self.host.replace(['[', ']'], "");
         let mut command = Command::new("ssh");

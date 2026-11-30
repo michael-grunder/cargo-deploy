@@ -1,4 +1,4 @@
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 
 use anyhow::{Context, Result, ensure};
 
@@ -7,51 +7,6 @@ use crate::{
     process,
     remote::{self, Location, Remote},
 };
-
-/// Retrieve a builder's artifact into a local file.
-pub fn retrieve(
-    remote: &Remote,
-    source: &Path,
-    destination: &Path,
-    verbose: bool,
-) -> Result<()> {
-    ensure!(
-        source.is_absolute(),
-        "remote artifact is not absolute: {}",
-        source.display()
-    );
-    let mut command = Command::new("scp");
-    command
-        .args(["-s", "-B"])
-        .args(remote.options()?)
-        .arg("--")
-        .arg(format!(
-            "{}:{}",
-            remote.host,
-            literal_sftp_path(
-                source
-                    .to_str()
-                    .context("remote artifact path is not UTF-8")?
-            )
-        ))
-        .arg(destination);
-    process::output(&mut command, verbose).with_context(|| {
-        format!("retrieve {} from {}", source.display(), remote.host)
-    })?;
-    Ok(())
-}
-
-fn literal_sftp_path(path: &str) -> String {
-    let mut literal = String::new();
-    // SFTP scp still applies glob(3) to source paths, independently of shells.
-    for character in path.chars() {
-        if matches!(character, '\\' | '*' | '?' | '[' | ']') {
-            literal.push('\\');
-        }
-        literal.push(character);
-    }
-    literal
-}
 
 /// Atomically replace `binary` in the destination's directory with the
 /// local file `source`.
@@ -141,11 +96,6 @@ fn remote_install(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sftp_source_paths_do_not_expand_globs() {
-        assert_eq!(literal_sftp_path("/a [b]/*?\\'"), "/a \\[b\\]/\\*\\?\\\\'");
-    }
 
     #[test]
     fn atomic_replacement_keeps_open_old_inode_and_failed_copy() {

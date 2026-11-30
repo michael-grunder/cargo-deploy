@@ -60,7 +60,7 @@ pub fn run(
             Location::Remote(remote) => {
                 needs_transfer = true;
                 let scripts = checks.entry(remote).or_default();
-                scripts.push(format!("command -v cargo >/dev/null; command -v {} >/dev/null; command -v rsync >/dev/null; rsync --version", remote::quote(program)));
+                scripts.push(format!("command -v cargo >/dev/null; command -v {} >/dev/null; command -v rsync >/dev/null; perl -MFcntl=:flock -e 1; rsync --version", remote::quote(program)));
                 scripts.push(directory_check(
                     builder.build_dir(&config.defaults),
                 )?);
@@ -74,7 +74,6 @@ pub fn run(
         available(OsStr::new("ssh"))?;
     }
     if needs_transfer {
-        available(OsStr::new("scp"))?;
         available(OsStr::new("rsync"))?;
         process::output(Command::new("rsync").arg("--version"), verbose)?;
     }

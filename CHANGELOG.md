@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Release remote workspace locks automatically when their owning processes
+  exit, allowing deployments from different initiating machines without
+  abandoned mkdir locks. Surviving remote operations remain protected and
+  delayed commands from old sessions are rejected. Remote builders now need
+  core Perl; artifact retrieval uses SSH under the operation lock.
+- Isolate the new lock protocol in `v2-` build caches so older installed
+  versions cannot bypass it. Existing caches and legacy locks are preserved;
+  the first deployment with the new version rebuilds its cache.
+
 - Find Homebrew-installed rustup in noninteractive SSH sessions when
   registering hosts, checking prerequisites, and building, without
   overriding toolchains already on the remote PATH.

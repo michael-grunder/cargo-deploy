@@ -19,6 +19,7 @@ use crate::{
     progress::{JobProgress, Reporter},
     project::Project,
     remote::{self, Location, Remote},
+    remote_lock::RemoteLock,
     source::Sources,
 };
 
@@ -392,7 +393,7 @@ fn build_remote(
         Some(progress.clone()),
     )?;
     progress.syncing(&remote.host);
-    sync(job, &mut lock, project, sources, verbose)?;
+    sync(job, &lock, project, sources, verbose)?;
     progress.building();
     let source = lock.directory.join("source");
     let manifest = source.join(project.manifest.strip_prefix(&project.root)?);
@@ -402,16 +403,13 @@ fn build_remote(
         ""
     };
     let script = format!(
-        "set -eu; {} cd {}; export CARGO_TARGET_DIR={}; {}set +e; {}; result=$?; : > {}; exit \"$result\"",
-        remote::CARGO_PATH,
+        "set -eu; cd {}; export CARGO_TARGET_DIR={}; {}{}",
         remote::path(&source)?,
         remote::path(&lock.directory.join("target"))?,
         progress_env,
         remote::words(&job.command),
-        remote::path(&lock.marker(Marker::Build))?,
     );
-    let mut command = remote.command(&script)?;
-    lock.pending = Some(Marker::Build);
+    let mut command = lock.command(&script)?;
     let artifacts =
         run_build(job, &mut command, &manifest, project, verbose, progress)?;
     let total = artifacts.len();
@@ -420,7 +418,7 @@ fn build_remote(
         snapshots,
         |index, binary, source, destination| {
             progress.retrieving(binary, index + 1, total, &remote.host);
-            install::retrieve(remote, source, destination, verbose)
+            lock.retrieve(source, destination, verbose)
         },
     )?;
     lock.release()?;
@@ -500,35 +498,26 @@ pub fn clean_remote(
     verbose: bool,
 ) -> Result<()> {
     let mut lock = RemoteLock::acquire(remote, directory, verbose, None)?;
-    let script = format!(
-        "set -eu; cd {}; test ! -L target; set +e; rm -rf ./target; result=$?; : > {}; exit \"$result\"",
-        remote::path(&lock.directory)?,
-        remote::path(&lock.marker(Marker::Clean))?,
-    );
-    lock.pending = Some(Marker::Clean);
-    remote
-        .run(&script, verbose)
+    let mut command =
+        lock.command("set -eu; test ! -L target; rm -rf ./target")?;
+    process::output(&mut command, verbose)
         .context("remove remote build artifacts")?;
     lock.release()
 }
 
 fn sync(
     job: &Job,
-    lock: &mut RemoteLock,
+    lock: &RemoteLock,
     project: &Project,
     sources: &Sources,
     verbose: bool,
 ) -> Result<()> {
     let filter = sources.filter_file(&project.root)?;
-    // A completion marker distinguishes an ordinary failure from a lost SSH
-    // session whose remote rsync process may still be modifying the source.
     // Keep paths in our quoted script so older rsyncs need no -s support.
-    let server = format!(
-        "set -eu; {} cd {}; set +e; rsync \"$@\"; result=$?; : > {}; exit \"$result\"",
-        remote::CARGO_PATH,
+    let server = lock.script(&format!(
+        "set -eu; cd {}; rsync \"$@\"",
         remote::path(&lock.directory.join("source"))?,
-        remote::path(&lock.marker(Marker::Sync))?
-    );
+    ))?;
     let mut command = Command::new("rsync");
     command
         .env("RSYNC_PROTECT_ARGS", "0")
@@ -536,128 +525,18 @@ fn sync(
         .arg("--filter")
         .arg(format!("merge {}", filter.path().display()))
         .arg("-e")
-        .arg(lock.remote.rsync_shell()?)
+        .arg(match &job.location {
+            Location::Remote(remote) => remote.rsync_shell()?,
+            Location::Local => {
+                anyhow::bail!("cannot synchronize a local builder")
+            }
+        })
         .arg("--rsync-path")
         .arg(format!("sh -c {} sh", remote::quote(&server)))
         .arg("--")
         .arg(project.root.join(""))
-        .arg(format!("{}:./", lock.remote.host));
-    lock.pending = Some(Marker::Sync);
+        .arg(format!("{}:./", job.location));
     process::output(&mut command, verbose)
         .with_context(|| format!("synchronize builder {}", job.name))?;
     Ok(())
-}
-
-/// A remote operation that writes a completion file inside the lock
-/// directory once it has exited, however it exited.
-#[derive(Clone, Copy)]
-enum Marker {
-    Sync,
-    Build,
-    Clean,
-}
-
-impl Marker {
-    const ALL: [Self; 3] = [Self::Sync, Self::Build, Self::Clean];
-
-    const fn file_name(self) -> &'static str {
-        match self {
-            Self::Sync => "sync-complete",
-            Self::Build => "build-complete",
-            Self::Clean => "clean-complete",
-        }
-    }
-}
-
-/// A persistent mkdir lock fails closed after a killed process or lost SSH.
-/// It spans synchronization, compilation, and retrieval, never just
-/// compilation.
-struct RemoteLock {
-    remote: Remote,
-    /// The canonical remote workspace directory, containing `lock/`.
-    directory: PathBuf,
-    verbose: bool,
-    held: bool,
-    /// The most recently started remote operation, whose marker must exist
-    /// before releasing; otherwise that operation may still be running.
-    pending: Option<Marker>,
-    progress: Option<JobProgress>,
-}
-
-impl RemoteLock {
-    fn acquire(
-        remote: &Remote,
-        directory: &Path,
-        verbose: bool,
-        progress: Option<JobProgress>,
-    ) -> Result<Self> {
-        let directory = remote::path(directory)?;
-        // Creating source/ and target/ is idempotent and safe before taking
-        // the lock; cargo-ssh-deploy never creates symlinks in its workspaces.
-        let script = format!(
-            "set -eu; dir={directory}; test ! -L \"$dir\"; mkdir -p \"$dir\"; cd -P \"$dir\"; test ! -L source; test ! -L target; mkdir -p source target; if ! mkdir lock; then echo 'workspace locked: another deployment or a stale lock; remove lock only after verifying no deployment is running' >&2; exit 1; fi; printf '%s\\n' \"$PWD\""
-        );
-        let value = remote.run(&script, verbose)?;
-        let value = value.strip_suffix('\n').unwrap_or(&value);
-        let directory = PathBuf::from(value);
-        ensure!(
-            directory.is_absolute() && !value.contains('\n'),
-            "unexpected remote directory response: {value:?}"
-        );
-        Ok(Self {
-            remote: remote.clone(),
-            directory,
-            verbose,
-            held: true,
-            pending: None,
-            progress,
-        })
-    }
-
-    fn marker(&self, marker: Marker) -> PathBuf {
-        self.directory.join("lock").join(marker.file_name())
-    }
-
-    fn release(&mut self) -> Result<()> {
-        let completed = match self.pending {
-            Some(marker) => format!(
-                "test -f {} || {{ echo 'remote operation may still be running; retaining lock' >&2; exit 1; }};",
-                remote::path(&self.marker(marker))?
-            ),
-            None => String::new(),
-        };
-        let markers = Marker::ALL
-            .iter()
-            .map(|&marker| remote::path(&self.marker(marker)))
-            .collect::<Result<Vec<_>>>()?
-            .join(" ");
-        let lock = remote::path(&self.directory.join("lock"))?;
-        self.remote
-            .run(
-                &format!("set -eu; {completed} rm -f {markers}; rmdir {lock}"),
-                self.verbose,
-            )
-            .context("release remote workspace lock")?;
-        self.held = false;
-        Ok(())
-    }
-}
-
-impl Drop for RemoteLock {
-    fn drop(&mut self) {
-        if self.held
-            && let Err(error) = self.release()
-        {
-            let message = format!(
-                "{error:#}; inspect lock at {}:{}",
-                self.remote.host,
-                self.directory.join("lock").display()
-            );
-            if let Some(progress) = &self.progress {
-                progress.warning(message);
-            } else {
-                output::warning(&message);
-            }
-        }
-    }
 }

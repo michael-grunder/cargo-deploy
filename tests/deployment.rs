@@ -89,6 +89,22 @@ impl Fixture {
             .collect()
     }
 
+    fn retrievals(&self) -> usize {
+        self.events("ssh")
+            .iter()
+            .filter(|event| {
+                let script = event["args"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .as_str()
+                    .unwrap();
+                script.contains(" -- run ") && script.contains("cat ")
+            })
+            .count()
+    }
+
     fn output(&self, arguments: &[&str]) -> Output {
         self.command().args(arguments).output().unwrap()
     }
@@ -295,7 +311,11 @@ fn clean_refuses_locked_and_symlinked_remote_caches_but_continues_others() {
     assert_ok(&fixture.output(&[]));
     let one = remote_workspace(&fixture, "builder1");
     let two = remote_workspace(&fixture, "builder2");
-    fs::create_dir(one.join("lock")).unwrap();
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(one.join(".deploy-reservation"))
+        .unwrap();
+    lock.lock().unwrap();
     let output = fixture.output(&["clean"]);
     assert!(!output.status.success());
     assert!(
@@ -303,7 +323,7 @@ fn clean_refuses_locked_and_symlinked_remote_caches_but_continues_others() {
     );
     assert!(one.join("target/cache-marker").exists());
     assert!(!two.join("target").exists());
-    fs::remove_dir(one.join("lock")).unwrap();
+    drop(lock);
     let saved = one.join("saved-target");
     fs::rename(one.join("target"), &saved).unwrap();
     std::os::unix::fs::symlink(&saved, one.join("target")).unwrap();
@@ -337,7 +357,7 @@ fn failed_remote_deletion_releases_lock_and_allows_retry() {
 }
 
 #[test]
-fn uncertain_remote_clean_keeps_lock_and_blocks_deployment() {
+fn lost_clean_session_does_not_leave_a_permanent_lock() {
     let fixture = Fixture::new(REMOTE);
     assert_ok(&fixture.output(&[]));
     let directory = remote_workspace(&fixture, "builder1");
@@ -348,10 +368,8 @@ fn uncertain_remote_clean_keeps_lock_and_blocks_deployment() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("retaining lock"));
-    assert!(directory.join("lock").exists());
     assert!(directory.join("target/cache-marker").exists());
-    assert!(!fixture.output(&[]).status.success());
+    assert_ok(&fixture.output(&[]));
 }
 
 #[test]
@@ -470,7 +488,7 @@ fn check_remote_sync(legacy: bool) {
         .filter(|e| e["args"][0] == "build")
         .count();
     assert_eq!(builds, 1);
-    assert_eq!(fixture.events("scp").len(), 1);
+    assert_eq!(fixture.retrievals(), 1);
     for host in ["dest1", "dest2"] {
         assert_eq!(
             fs::read_to_string(fixture.installed(host, "app")).unwrap(),
@@ -627,6 +645,103 @@ fn independent_builds_reach_barrier_before_either_finishes() {
             .filter(|event| event["args"][0] == "install")
             .count(),
         1
+    );
+}
+
+#[test]
+fn interrupted_coordinator_cannot_unlock_a_running_remote_build() {
+    let fixture = Fixture::new(REMOTE);
+    let ready = fixture.root.join("builder1-ready");
+    let release = fixture.root.join("builder1-release");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&ready)
+            .arg(&release)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let ready = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(ready)
+        .unwrap();
+    let mut release = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(release)
+        .unwrap();
+    let mut child = fixture
+        .command()
+        .env("MOCK_BARRIER", &fixture.root)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut byte = [0];
+        let mut ready = ready;
+        ready.read_exact(&mut byte).unwrap();
+        sender.send(byte).unwrap();
+    });
+    assert!(receiver.recv_timeout(Duration::from_secs(20)).is_ok());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let directory = remote_workspace(&fixture, "builder1");
+    let syncs = fixture.events("rsync").len();
+    let retry = fixture.output(&[]);
+    assert!(!retry.status.success());
+    assert!(
+        String::from_utf8_lossy(&retry.stdout).contains("workspace locked")
+    );
+    assert_eq!(fixture.events("rsync").len(), syncs);
+    let clean = fixture.output(&["clean"]);
+    assert!(!clean.status.success());
+    assert!(
+        String::from_utf8_lossy(&clean.stdout).contains("workspace locked")
+    );
+    release.write_all(b"G").unwrap();
+    reader.join().unwrap();
+    // Wait on the actual locks, not sleeps or PID-based guesses. This also
+    // proves the abandoned processes release their descriptors automatically.
+    for name in [".deploy-reservation", ".deploy-operation"] {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(directory.join(name))
+            .unwrap();
+        file.lock().unwrap();
+    }
+    assert_ok(&fixture.output(&[]));
+    assert!(fixture.installed("dest1", "app").exists());
+}
+
+#[test]
+fn alternate_coordinators_reuse_cache_without_touching_legacy_locks() {
+    let mut fixture = Fixture::new(REMOTE);
+    assert_ok(&fixture.output(&[]));
+    let workspace = remote_workspace(&fixture, "builder1");
+    let name = workspace.file_name().unwrap().to_str().unwrap();
+    let legacy = workspace.with_file_name(name.strip_prefix("v2-").unwrap());
+    fs::create_dir_all(legacy.join("lock")).unwrap();
+    fs::write(legacy.join("untouched"), "legacy work").unwrap();
+    // Different coordinator configs selecting the same checkout and builder
+    // must resolve the same protected cache, independently of config location.
+    let second = fixture.root.join("another-machine.toml");
+    fs::write(&second, REMOTE.replace("dest2", "dest3")).unwrap();
+    fs::write(workspace.join("target/reuse-marker"), "keep").unwrap();
+    fs::write(fixture.project.join("from-second-machine"), "new source")
+        .unwrap();
+    fixture.config = second;
+    let output = fixture.output(&[]);
+    assert_ok(&output);
+    assert!(workspace.join("source/from-second-machine").exists());
+    assert!(workspace.join("target/reuse-marker").exists());
+    assert!(fixture.installed("dest3", "app").exists());
+    assert!(legacy.join("lock").exists());
+    assert_eq!(
+        fs::read_to_string(legacy.join("untouched")).unwrap(),
+        "legacy work"
     );
 }
 
@@ -1035,7 +1150,7 @@ fn local_failure_before_synchronization_releases_remote_lock() {
 }
 
 #[test]
-fn uncertain_remote_build_completion_keeps_lock_and_blocks_resynchronization() {
+fn lost_build_session_does_not_leave_a_permanent_lock() {
     let fixture = Fixture::new(REMOTE);
     let output = fixture
         .command()
@@ -1043,15 +1158,9 @@ fn uncertain_remote_build_completion_keeps_lock_and_blocks_resynchronization() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("retaining lock"));
-    let calls = fixture.events("rsync").len();
-    let retry = fixture.output(&[]);
-    assert!(!retry.status.success());
-    assert!(
-        String::from_utf8_lossy(&retry.stdout).contains("workspace locked")
-    );
-    assert_eq!(fixture.events("rsync").len(), calls);
     assert!(!fixture.installed("dest1", "app").exists());
+    assert_ok(&fixture.output(&[]));
+    assert!(fixture.installed("dest1", "app").exists());
 }
 
 #[test]
@@ -1227,7 +1336,7 @@ fn add_explicit_identity_survives_every_deployment_phase_and_check() {
             .join("alice@builder1/.local/bin/app")
             .exists()
     );
-    assert_eq!(fixture.events("scp").len(), 1);
+    assert_eq!(fixture.retrievals(), 1);
 }
 
 #[test]
@@ -1647,7 +1756,7 @@ fn tty_deploy_reports_partial_failures_and_deferred_warnings() {
         "{text:?}"
     );
 
-    // Uncertain build completion warning is emitted cleanly after the live frame.
+    // A lost build connection is reported cleanly after the live frame.
     let lost = fixture
         .pty_command(&[])
         .env("LOSE_BUILD", "builder1")
@@ -1655,5 +1764,8 @@ fn tty_deploy_reports_partial_failures_and_deferred_warnings() {
         .unwrap();
     assert!(!lost.status.success());
     let text = String::from_utf8(lost.stdout).unwrap();
-    assert!(text.contains("retaining lock"), "{text:?}");
+    assert!(
+        text.contains("controlled lost build connection"),
+        "{text:?}"
+    );
 }

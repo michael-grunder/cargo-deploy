@@ -177,9 +177,10 @@ impl Plan {
 
 pub fn builder_directory(config: &Config, name: &str, id: &str) -> PathBuf {
     // Keep deployment and cleanup on the same shell-safe cache layout.
+    // v2 isolates OS locks from older clients using the mkdir lock protocol.
     config.builders[name]
         .build_dir(&config.defaults)
-        .join(format!("{id}-{}", project_id(Path::new(name))))
+        .join(format!("v2-{id}-{}", project_id(Path::new(name))))
 }
 
 fn build_arguments(
