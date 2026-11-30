@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-29
+
+### Fixed
+
+- Install the `cargo-deploy` executable so the command is `cargo deploy`,
+  while keeping the crates.io package name `cargo-ssh-deploy`. This replaces
+  the v0.1.0 `cargo ssh-deploy` command; configuration and cache paths are
+  unchanged.
+
 ## [0.1.0] - 2026-11-29
 
 ### Added
@@ -40,5 +49,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Example configuration (`config.example.toml`), workflow documentation, and
   mock-based integration tests.
 
-[Unreleased]: https://github.com/michael-grunder/cargo-deploy/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/michael-grunder/cargo-deploy/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/michael-grunder/cargo-deploy/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/michael-grunder/cargo-deploy/releases/tag/v0.1.0

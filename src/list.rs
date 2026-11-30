@@ -1,11 +1,11 @@
 use crate::{config::Config, output};
 
-/// `cargo ssh-deploy list`: a table of destinations and groups.
+/// `cargo deploy list`: a table of destinations and groups.
 pub fn run(config: &Config) {
     output::heading(&format!("Deployment targets ({})", config.hosts.len()));
     if config.hosts.is_empty() {
         println!(
-            "No targets configured. Add one with: cargo ssh-deploy add <SSH-HOST>"
+            "No targets configured. Add one with: cargo deploy add <SSH-HOST>"
         );
         return;
     }

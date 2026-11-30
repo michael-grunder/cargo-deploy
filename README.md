@@ -3,7 +3,7 @@
 Build Rust binaries once per configured builder and install them across a
 private network over SSH.
 
-`cargo ssh-deploy` synchronizes your current workspace, including uncommitted
+`cargo deploy` synchronizes your current workspace, including uncommitted
 changes, builds on independent builders concurrently, and atomically
 replaces the executables on every destination. It needs no remote agent,
 Git push, per-project deployment file, or privileged installation.
@@ -39,13 +39,17 @@ cargo install --path .
 
 Use current stable Rust (edition 2024). Linux and macOS are supported.
 
-This installs the `cargo-ssh-deploy` binary, invoked as `cargo ssh-deploy`
-or directly as `cargo-ssh-deploy`. The GitHub repository is
+The package is named `cargo-ssh-deploy`, but installs the `cargo-deploy`
+binary, invoked as `cargo deploy` or directly as `cargo-deploy`. The
+GitHub repository is
 [`michael-grunder/cargo-deploy`](https://github.com/michael-grunder/cargo-deploy).
+
+Starting with v0.1.1, use `cargo deploy` in place of `cargo ssh-deploy`.
+Configuration and cache paths are unchanged from v0.1.0.
 
 ## Prerequisites
 
-**Initiating machine** (where you run `cargo ssh-deploy`):
+**Initiating machine** (where you run `cargo deploy`):
 
 - Cargo, for project discovery.
 - For remote builders or destinations: OpenSSH `ssh` and `scp` with SFTP
@@ -73,15 +77,15 @@ passwords are prompted for, and host-key verification remains enabled.
 
 ```sh
 # Register machines by their existing SSH aliases.
-cargo ssh-deploy add hydra
-cargo ssh-deploy add m4
+cargo deploy add hydra
+cargo deploy add m4
 
 # Verify connectivity and build prerequisites.
-cargo ssh-deploy --check
+cargo deploy --check
 
 # From a Rust project: preview, then deploy.
-cargo ssh-deploy --dry-run
-cargo ssh-deploy
+cargo deploy --dry-run
+cargo deploy
 ```
 
 ## Configuration
@@ -224,14 +228,14 @@ options in your SSH configuration.
 
 ## Registering hosts
 
-`cargo ssh-deploy add` registers a machine using its existing SSH alias or
+`cargo deploy add` registers a machine using its existing SSH alias or
 `user@host`:
 
 ```sh
-cargo ssh-deploy add hydra
-cargo ssh-deploy add mike@192.168.1.50 --name arm-server \
+cargo deploy add hydra
+cargo deploy add mike@192.168.1.50 --name arm-server \
   --identity-file ~/.ssh/deploy_ed25519
-cargo ssh-deploy add cthulhu --builder hydra
+cargo deploy add cthulhu --builder hydra
 ```
 
 | Option | Meaning |
@@ -272,17 +276,17 @@ systems, and malformed existing configuration leave the file unchanged.
 Run from within a package, or pass a manifest:
 
 ```sh
-cargo ssh-deploy
-cargo ssh-deploy --host hydra --host m4
-cargo ssh-deploy --group linux --host m1
-cargo ssh-deploy -p my-app --bin my-app --features "tls,cli"
-cargo ssh-deploy --manifest-path ../my-app/Cargo.toml --profile dev --unlocked
-cargo ssh-deploy --dry-run
-cargo ssh-deploy --check
-cargo ssh-deploy list
-cargo ssh-deploy --list-hosts --list-builders
-cargo ssh-deploy --verbose
-cargo-ssh-deploy --help
+cargo deploy
+cargo deploy --host hydra --host m4
+cargo deploy --group linux --host m1
+cargo deploy -p my-app --bin my-app --features "tls,cli"
+cargo deploy --manifest-path ../my-app/Cargo.toml --profile dev --unlocked
+cargo deploy --dry-run
+cargo deploy --check
+cargo deploy list
+cargo deploy --list-hosts --list-builders
+cargo deploy --verbose
+cargo-deploy --help
 ```
 
 | Option | Meaning |
@@ -322,7 +326,7 @@ installed. Local Cargo invocations honor the `CARGO` environment variable.
 
 ### Inspecting without deploying
 
-`cargo ssh-deploy list` shows a table of destinations with their SSH hosts,
+`cargo deploy list` shows a table of destinations with their SSH hosts,
 builders, Rust targets (`native` when none is configured), and effective
 install directories, followed by groups. `--list-hosts` and
 `--list-builders` print the same configuration as plain lines. Listing
@@ -478,7 +482,7 @@ bookkeeping is not touched.
 ## Troubleshooting
 
 - **Authentication or unknown host key:** establish trusted SSH access with
-  your SSH configuration first, then run `cargo ssh-deploy --check`. Batch mode
+  your SSH configuration first, then run `cargo deploy --check`. Batch mode
   cannot prompt for passwords or new host keys.
 - **Cargo or rsync not found over SSH:** remote commands prepend
   `${CARGO_HOME:-$HOME/.cargo}/bin`, `~/.local/bin`, `/opt/homebrew/bin`,

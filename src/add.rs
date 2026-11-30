@@ -77,7 +77,7 @@ pub fn run(options: &Add, path: &Path, verbose: bool) -> Result<()> {
     if options.builder.is_none() && (!machine.cargo || machine.target.is_none())
     {
         output::warning(&format!(
-            "Build prerequisite missing on {}: install a working Rust/Cargo toolchain before deploying. Run cargo ssh-deploy --check to verify readiness.",
+            "Build prerequisite missing on {}: install a working Rust/Cargo toolchain before deploying. Run cargo deploy --check to verify readiness.",
             options.ssh_host
         ));
     }

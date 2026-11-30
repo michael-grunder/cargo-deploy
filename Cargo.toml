@@ -1,6 +1,6 @@
 [package]
 name = "cargo-ssh-deploy"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Build and atomically deploy Rust binaries over SSH"
 license = "MIT"
@@ -9,6 +9,10 @@ repository = "https://github.com/michael-grunder/cargo-deploy"
 keywords = ["cargo", "deploy", "ssh", "cli", "subcommand"]
 categories = ["command-line-utilities", "development-tools::cargo-plugins"]
 exclude = ["AGENTS.md", "CLAUDE.md", "spec/"]
+
+[[bin]]
+name = "cargo-deploy"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
