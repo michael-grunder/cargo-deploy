@@ -21,8 +21,17 @@ Git push, per-project deployment file, or privileged installation.
 - [Troubleshooting](#troubleshooting)
 - [Known limitations](#known-limitations)
 - [Development](#development)
+- [License](#license)
 
 ## Installation
+
+Install from [crates.io](https://crates.io/crates/cargo-ssh-deploy):
+
+```sh
+cargo install cargo-ssh-deploy
+```
+
+Or install from a local checkout:
 
 ```sh
 cargo install --path .
@@ -30,8 +39,8 @@ cargo install --path .
 
 Use current stable Rust (edition 2024). Linux and macOS are supported.
 
-This installs `cargo-ssh-deploy`, invoked as `cargo ssh-deploy` or directly
-as `cargo-ssh-deploy`. The GitHub repository remains
+This installs the `cargo-ssh-deploy` binary, invoked as `cargo ssh-deploy`
+or directly as `cargo-ssh-deploy`. The GitHub repository is
 [`michael-grunder/cargo-deploy`](https://github.com/michael-grunder/cargo-deploy).
 
 ## Prerequisites
@@ -85,10 +94,11 @@ The global configuration file is
 empty. The same location is used on Linux and macOS. Override it with
 `--config PATH`.
 
-If upgrading from `cargo-deploy`, move your existing configuration to the
-new location or pass its old path with `--config`. The default remote cache
-is now `~/.cache/cargo-ssh-deploy`; set `build-dir = "~/.cache/cargo-deploy"`
-to reuse existing caches. Existing files are not moved or deleted automatically.
+If upgrading from an earlier `cargo-deploy` source build, move your existing
+configuration to the new location or pass its old path with `--config`. The
+default remote cache is now `~/.cache/cargo-ssh-deploy`; set
+`build-dir = "~/.cache/cargo-deploy"` to reuse existing caches. Existing
+files are not moved or deleted automatically.
 
 Missing configuration is an error, except for `add`, which creates it.
 Malformed configuration is always an error. There is no per-project
@@ -96,7 +106,8 @@ deployment configuration.
 
 ### Example
 
-This configuration, also in [config.example.toml](config.example.toml),
+This configuration, also in
+[config.example.toml](https://github.com/michael-grunder/cargo-deploy/blob/main/config.example.toml),
 runs **three builds and five installations**:
 
 ```toml
@@ -527,4 +538,11 @@ tests drive the command-line interface, use real rsync behind a mock
 transport, include a real local Cargo build, and verify terminal output in a
 pseudo-terminal.
 
-The behavioral specification is [spec/v1.txt](spec/v1.txt).
+The behavioral specification is
+[spec/v1.txt](https://github.com/michael-grunder/cargo-deploy/blob/main/spec/v1.txt).
+
+## License
+
+Licensed under the MIT License. See
+[LICENSE](https://github.com/michael-grunder/cargo-deploy/blob/main/LICENSE)
+for details.
