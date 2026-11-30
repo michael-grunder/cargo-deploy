@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use crate::{
     cli::Cli,
@@ -22,10 +22,17 @@ pub struct Destination {
     pub directory: PathBuf,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Build,
+    CargoInstall,
+}
+
 /// One build on one builder, shared by every destination assigned to it.
 #[derive(Debug)]
 pub struct Job {
     pub name: String,
+    pub operation: Operation,
     pub location: Location,
     pub target: Option<String>,
     /// The complete build command line, including deployment arguments.
@@ -64,6 +71,7 @@ impl Plan {
                     builder_directory(config, &host.builder, &project.id);
                 Job {
                     name: host.builder.clone(),
+                    operation: Operation::Build,
                     location: builder.location(),
                     target: builder.target.clone(),
                     command,
@@ -82,6 +90,30 @@ impl Plan {
                 location,
                 directory,
             });
+        }
+        if config.local.enabled
+            && let Some(job) = jobs.get_mut("local")
+        {
+            job.operation = Operation::CargoInstall;
+            let package_dir = project
+                .manifest
+                .parent()
+                .context("package manifest has no parent directory")?;
+            let root =
+                std::path::absolute(config::local_path(&config.local.root)?)?;
+            job.command = vec![
+                "cargo".into(),
+                "install".into(),
+                "--path".into(),
+                package_dir
+                    .to_str()
+                    .context("package path must be UTF-8")?
+                    .into(),
+                "--root".into(),
+                root.to_str().context("local root must be UTF-8")?.into(),
+            ];
+            job.command.extend(cargo_arguments(config, project, cli)?);
+            job.destinations[0].directory = root.join("bin");
         }
         Ok(Self {
             jobs: jobs.into_values().collect(),
@@ -155,13 +187,24 @@ fn build_arguments(
     project: &Project,
     cli: &Cli,
 ) -> Result<Vec<String>> {
+    let mut args = cargo_arguments(config, project, cli)?;
+    args.extend([
+        "--package".into(),
+        format!("{}@{}", project.package.name, project.package.version),
+    ]);
+    Ok(args)
+}
+
+fn cargo_arguments(
+    config: &Config,
+    project: &Project,
+    cli: &Cli,
+) -> Result<Vec<String>> {
     let profile = cli.profile.as_ref().unwrap_or(&config.defaults.profile);
     config::validate_word(profile, "profile")?;
     let mut args = vec![
         "--profile".into(),
         profile.clone(),
-        "--package".into(),
-        format!("{}@{}", project.package.name, project.package.version),
         "--message-format=json-render-diagnostics".into(),
     ];
     for bin in &project.bins {

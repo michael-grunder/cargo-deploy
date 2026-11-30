@@ -13,6 +13,8 @@ use crate::remote::{LOCAL, Location};
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
+    pub local: LocalInstall,
+    #[serde(default)]
     pub defaults: Defaults,
     #[serde(default)]
     pub builders: BTreeMap<String, Builder>,
@@ -20,6 +22,23 @@ pub struct Config {
     pub hosts: BTreeMap<String, HostConfig>,
     #[serde(default)]
     pub groups: BTreeMap<String, Vec<String>>,
+}
+
+/// Optional Cargo-managed installation on the initiating machine.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LocalInstall {
+    pub enabled: bool,
+    pub root: PathBuf,
+}
+
+impl Default for LocalInstall {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            root: "~/.cargo".into(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,8 +205,11 @@ impl Config {
     /// Parse and validate configuration text; `path` is used only for
     /// error context.
     pub fn parse(input: &str, path: &Path) -> Result<Self> {
-        let config: Self = toml::from_str(input).with_context(|| {
+        let mut config: Self = toml::from_str(input).with_context(|| {
             format!("parse configuration {}", path.display())
+        })?;
+        config.expand_local().with_context(|| {
+            format!("configure local installation in {}", path.display())
         })?;
         config.validate().with_context(|| {
             format!("validate configuration {}", path.display())
@@ -195,7 +217,42 @@ impl Config {
         Ok(config)
     }
 
+    /// Resolve the local shortcut into ordinary selectable names, so checks,
+    /// listing, groups, and cleanup use the same configuration as deployment.
+    fn expand_local(&mut self) -> Result<()> {
+        validate_path(&self.local.root).context("local: root")?;
+        if !self.local.enabled {
+            return Ok(());
+        }
+        ensure!(
+            !self.builders.contains_key(LOCAL)
+                && !self.hosts.contains_key(LOCAL),
+            "[local] enabled reserves the builder and host name 'local'; rename the existing entry or disable [local]"
+        );
+        self.builders.insert(
+            LOCAL.into(),
+            Builder {
+                host: LOCAL.into(),
+                identity_file: None,
+                target: None,
+                build_dir: None,
+                command: None,
+            },
+        );
+        self.hosts.insert(
+            LOCAL.into(),
+            HostConfig {
+                builder: LOCAL.into(),
+                host: Some(LOCAL.into()),
+                identity_file: None,
+                install_dir: Some(self.local.root.join("bin")),
+            },
+        );
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
+        validate_path(&self.local.root).context("local: root")?;
         validate_path(&self.defaults.install_dir)?;
         validate_path(&self.defaults.build_dir)?;
         validate_word(&self.defaults.profile, "profile")?;
@@ -225,6 +282,10 @@ impl Config {
         }
         for (name, host) in &self.hosts {
             validate_word(name, "host name")?;
+            ensure!(
+                !self.local.enabled || host.builder != LOCAL || name == LOCAL,
+                "host {name}: the implicit local builder is reserved for Cargo installation"
+            );
             let address = host.address(name);
             validate_host(address).with_context(|| format!("host {name}"))?;
             validate_identity(host.identity_file.as_deref(), address)
@@ -299,6 +360,40 @@ mod tests {
         );
         assert!(config.select(&["unknown".into()], &[]).is_err());
         assert!(config.select(&[], &["unknown".into()]).is_err());
+    }
+
+    #[test]
+    fn local_install_is_opt_in_and_selectable() {
+        let parse = |text| Config::parse(text, Path::new("test.toml"));
+        let disabled = parse("").unwrap();
+        assert!(!disabled.local.enabled);
+        assert!(disabled.select(&[], &[]).unwrap().is_empty());
+        let disabled = parse("[local]\nenabled=false").unwrap();
+        assert!(disabled.builders.is_empty());
+        let config = parse(
+            "[local]\nenabled=true\nroot='~/apps'\n[groups]\nhere=['local']",
+        )
+        .unwrap();
+        assert_eq!(config.builders["local"].location(), Location::Local);
+        assert_eq!(
+            config.hosts["local"].install_dir(&config.defaults),
+            Path::new("~/apps/bin")
+        );
+        assert_eq!(
+            config.select(&[], &[]).unwrap(),
+            config.select(&["local".into()], &[]).unwrap()
+        );
+        assert_eq!(config.select(&[], &["here".into()]).unwrap().len(), 1);
+        for text in [
+            "[local]\nenabled=true\n[builders.local]\nhost='remote'",
+            "[local]\nenabled=true\n[hosts.local]\nbuilder='local'",
+            "[local]\nenabled=true\n[hosts.other]\nbuilder='local'",
+            "[local]\nenabled=true\nroot=''",
+            "[local]\nenabled=true\nroot='~someone/bin'",
+            "[local]\nenabled=true\nunknown=true",
+        ] {
+            assert!(parse(text).is_err(), "accepted {text}");
+        }
     }
 
     #[test]

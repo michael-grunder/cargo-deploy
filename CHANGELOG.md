@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Opt-in `[local]` configuration to run `cargo install --path` on the
+  initiating machine alongside remote builds, with Cargo installation
+  tracking, a configurable root, and `local` host/group selection.
+
 - `cargo deploy clean` to remove the current workspace's local and remote
   build artifacts with deployment locking, host/group selection, and a
   dry run that previews cache paths. Installed binaries are preserved.

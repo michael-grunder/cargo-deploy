@@ -112,7 +112,8 @@ deployment configuration.
 
 This configuration, also in
 [config.example.toml](https://github.com/michael-grunder/cargo-deploy/blob/main/config.example.toml),
-runs **three builds and five installations**:
+runs **three builds and five installations** (add `[local]` below to
+install on the initiating machine too):
 
 ```toml
 [defaults]
@@ -170,6 +171,17 @@ libraries, OS versions, or CPU features, so cargo-ssh-deploy never infers
 compatibility.
 
 ### Reference
+
+`[local]` (optional):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Also build and install the selected package locally with Cargo. |
+| `root` | `"~/.cargo"` | Cargo installation root; executables go in its `bin/` directory. |
+
+When enabled, this creates a destination and builder named `local`. Those
+names must not already exist in `[hosts]` or `[builders]`, and other hosts
+cannot use this implicit builder. Groups can include `local`.
 
 `[defaults]` (optional):
 
@@ -373,6 +385,43 @@ anything failed.
 
 ## Local and cross-compilation workflows
 
+To install the current project on the initiating machine as part of the
+same deployment, add this to your global configuration:
+
+```toml
+[local]
+enabled = true
+# root = "~/.cargo"  # Executables go in ~/.cargo/bin.
+```
+
+This runs `cargo install --path <selected-package-directory>` concurrently
+with the remote builders. It uses Cargo's installation tracking, so the
+package appears in `cargo install --list`. The configured `root` is passed
+explicitly as `--root`; it defaults to `~/.cargo` and takes precedence over
+Cargo's environment/configuration install-root settings. Relative roots
+are resolved from the invocation directory. `defaults.install-dir` does not
+affect this Cargo-managed installation.
+
+With no selectors, `cargo deploy` includes `local`. Use `--host local` for
+only the local installation, or include `local` in a group. Explicit remote
+host/group selections exclude local installation unless they also select
+`local`. Disabling or omitting `[local]` preserves existing behavior; a
+configuration containing only `[local] enabled = true` also works.
+
+Package, binary, feature, profile, and lockfile selections apply locally as
+well. The local job honors `CARGO`, uses the workspace's existing target
+cache, and holds the same deployment lock as other local builders and
+cleanup. Cargo handles replacement and tracking; `--force` is not added.
+A local failure does not cancel remote jobs, and remote failures do not
+cancel the local installation. The final status is unsuccessful if either
+fails. Because Cargo builds and installs in one command, a failure in that
+command is reported as a failed build with the local destination skipped.
+
+`--dry-run` previews the exact command and install paths without installing;
+`list`, `--list-hosts`, `--list-builders`, `--check`, and `clean --host local`
+also recognize this destination. Cleanup removes its build cache while
+preserving installed binaries and Cargo's installation records.
+
 `host = "local"` bypasses SSH. A local builder builds in the workspace with
 its existing Cargo target directory; a local destination installs on the
 initiating machine. Only the literal value `local` is treated this way;
@@ -519,8 +568,9 @@ previous executable and running processes keep their old file. Local
 installation also stages in the destination directory.
 
 Atomicity is per binary: when a package has several binaries, a destination
-can end up with some updated if a later one fails. Cargo's installation
-bookkeeping is not touched.
+can end up with some updated if a later one fails. Ordinary builder/host
+deployments do not touch Cargo's installation bookkeeping. The opt-in
+`[local]` job delegates installation and bookkeeping to `cargo install`.
 
 ## Troubleshooting
 
@@ -585,8 +635,8 @@ The test suite needs Python 3, rsync 3+, Git, and standard Unix utilities.
 Tests use isolated temporary directories and mock `ssh`, `scp`, and `cargo`
 executables; no network hosts or SSH credentials are needed. Integration
 tests drive the command-line interface, use real rsync behind a mock
-transport, include a real local Cargo build, and verify terminal output in a
-pseudo-terminal.
+transport, include real local Cargo builds and tracked installations, and
+verify terminal output in a pseudo-terminal.
 
 The behavioral specification is
 [spec/v1.txt](https://github.com/michael-grunder/cargo-deploy/blob/main/spec/v1.txt).

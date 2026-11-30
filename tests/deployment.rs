@@ -549,13 +549,13 @@ fn dry_run_has_no_remote_calls_or_lockfile_changes() {
 #[test]
 fn independent_builds_reach_barrier_before_either_finishes() {
     let config = format!(
-        "{REMOTE}\n[builders.two]\nhost='builder2'\n[hosts.c]\nbuilder='two'\nhost='dest3'\n"
+        "{REMOTE}\n[builders.two]\nhost='builder2'\n[hosts.c]\nbuilder='two'\nhost='dest3'\n{LOCAL_INSTALL}"
     );
     let fixture = Fixture::new(&config);
     let (sender, receiver) = mpsc::channel();
     let mut readers = Vec::new();
     let mut releases = Vec::new();
-    for host in ["builder1", "builder2"] {
+    for host in ["builder1", "builder2", "local"] {
         let ready = fixture.root.join(format!("{host}-ready"));
         let release = fixture.root.join(format!("{host}-release"));
         assert!(
@@ -592,7 +592,7 @@ fn independent_builds_reach_barrier_before_either_finishes() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    for _ in 0..2 {
+    for _ in 0..3 {
         if receiver.recv_timeout(Duration::from_secs(20)).is_err() {
             child.kill().unwrap();
             let output = child.wait_with_output().unwrap();
@@ -619,6 +619,15 @@ fn independent_builds_reach_barrier_before_either_finishes() {
         2
     );
     assert!(fixture.installed("dest3", "app").exists());
+    assert!(fixture.project.join("cargo-install/bin/app").exists());
+    assert_eq!(
+        fixture
+            .events("cargo")
+            .iter()
+            .filter(|event| event["args"][0] == "install")
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -767,6 +776,198 @@ fn real_cargo_can_build_and_install_locally() {
             .unwrap()
             .success()
     );
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+}
+
+const LOCAL_INSTALL: &str = "[local]\nenabled=true\nroot='cargo-install'";
+
+#[test]
+fn local_cargo_install_dry_run_selection_and_options() {
+    let fixture = Fixture::new(&format!("{REMOTE}\n{LOCAL_INSTALL}"));
+    let output = fixture.output(&[
+        "--host",
+        "local",
+        "--dry-run",
+        "--bin",
+        "gated",
+        "--features",
+        "extra",
+        "--no-default-features",
+        "--all-features",
+        "--profile",
+        "dev",
+        "--unlocked",
+    ]);
+    assert_ok(&output);
+    let text = String::from_utf8_lossy(&output.stdout);
+    for expected in [
+        "install",
+        "--path",
+        "--root",
+        "--bin",
+        "gated",
+        "--features",
+        "extra",
+        "--all-features",
+        "--no-default-features",
+        "--profile",
+        "dev",
+        "cargo-install/bin/gated",
+    ] {
+        assert!(text.contains(expected), "missing {expected}: {text}");
+    }
+    assert!(!text.contains("--package"));
+    assert!(!text.contains("--locked"));
+    assert!(!text.contains("Builder one"));
+    assert!(!fixture.project.join("cargo-install").exists());
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+    assert!(
+        fixture
+            .events("cargo")
+            .iter()
+            .all(|event| event["args"][0] != "install"
+                && event["args"][0] != "build")
+    );
+
+    assert_ok(&fixture.output(&["--host", "a"]));
+    assert!(!fixture.project.join("cargo-install").exists());
+    assert!(
+        !fixture
+            .events("cargo")
+            .iter()
+            .any(|event| event["args"][0] == "install")
+    );
+    assert_ok(&fixture.output(&["--host", "local"]));
+    let events = fixture.events("cargo");
+    let install = events
+        .iter()
+        .find(|event| event["args"][0] == "install")
+        .unwrap();
+    assert!(
+        install["args"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("--locked"))
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.project.join("cargo-install/bin/app"))
+            .unwrap(),
+        "installed by cargo\n"
+    );
+}
+
+#[test]
+fn local_install_failure_does_not_cancel_remote_deployment() {
+    let fixture = Fixture::new(&format!("{REMOTE}\n{LOCAL_INSTALL}"));
+    let installed = fixture.project.join("cargo-install/bin/app");
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    fs::write(&installed, "old binary").unwrap();
+    let output = fixture
+        .command()
+        .env("FAIL_CARGO_INSTALL", "1")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("controlled cargo installation failure")
+    );
+    assert!(fixture.installed("dest1", "app").exists());
+    assert!(fixture.installed("dest2", "app").exists());
+    assert_eq!(fs::read_to_string(installed).unwrap(), "old binary");
+}
+
+#[test]
+fn remote_failure_does_not_cancel_local_cargo_install() {
+    let fixture = Fixture::new(&format!("{REMOTE}\n{LOCAL_INSTALL}"));
+    let output = fixture
+        .command()
+        .env("FAIL_BUILD", "builder1")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(fixture.project.join("cargo-install/bin/app").exists());
+    assert!(!fixture.installed("dest1", "app").exists());
+}
+
+#[test]
+fn local_install_supports_listing_check_and_cleanup() {
+    let fixture = Fixture::new(LOCAL_INSTALL);
+    for arguments in [
+        vec!["list"],
+        vec!["--list-hosts"],
+        vec!["--list-builders"],
+        vec!["--check"],
+    ] {
+        let output = fixture.output(&arguments);
+        assert_ok(&output);
+        assert!(String::from_utf8_lossy(&output.stdout).contains("local"));
+    }
+    assert!(!fixture.project.join("cargo-install").exists());
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+    assert_ok(&fixture.output(&[]));
+    let cache = fixture.project.join("target/cache-marker");
+    assert!(cache.exists());
+    assert_ok(&fixture.output(&["clean", "--host", "local", "--dry-run"]));
+    assert!(cache.exists());
+    assert_ok(&fixture.output(&["clean", "--host", "local"]));
+    assert!(!cache.exists());
+    assert!(fixture.project.join("cargo-install/bin/app").exists());
+}
+
+#[test]
+fn real_local_cargo_install_tracks_selected_workspace_package() {
+    let fixture = Fixture::new(LOCAL_INSTALL);
+    let manifest =
+        fs::read_to_string(fixture.project.join("Cargo.toml")).unwrap();
+    let member = fixture.project.join("member");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(member.join("Cargo.toml"), manifest).unwrap();
+    fs::write(member.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(
+        fixture.project.join("Cargo.toml"),
+        "[workspace]\nmembers=['member']\nresolver='3'\n",
+    )
+    .unwrap();
+    for selector in [
+        vec!["--package", "app"],
+        vec!["--manifest-path", "member/Cargo.toml"],
+    ] {
+        let output = fixture
+            .command()
+            .env("CARGO", env!("CARGO"))
+            .args([
+                "--unlocked",
+                "--profile",
+                "dev",
+                "--features",
+                "extra",
+                "--bin",
+                "gated",
+            ])
+            .args(selector)
+            .output()
+            .unwrap();
+        assert_ok(&output);
+    }
+    let root = fixture.project.join("cargo-install");
+    assert!(
+        Command::new(root.join("bin/gated"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(!root.join("bin/app").exists());
+    let listing = Command::new(env!("CARGO"))
+        .args(["install", "--list", "--root"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_ok(&listing);
+    let text = String::from_utf8_lossy(&listing.stdout);
+    assert!(text.contains("app v0.1.0"));
+    assert!(text.contains("gated"));
+    assert!(root.join(".crates2.json").exists());
     assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
 }
 

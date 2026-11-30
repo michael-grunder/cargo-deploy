@@ -1,3 +1,8 @@
+# Optionally install the current project on the initiating machine too.
+# [local]
+# enabled = true
+# root = "~/.cargo" # Cargo-managed binaries go in this root's bin/ directory.
+
 [defaults]
 install-dir = "~/.local/bin"
 build-dir = "~/.cache/cargo-ssh-deploy"

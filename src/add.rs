@@ -213,7 +213,7 @@ fn update(
         .insert("builder", value(options.builder.as_deref().unwrap_or(name)));
     insert(&mut document, "hosts", name, destination)?;
     let output = document.to_string();
-    toml::from_str::<Config>(&output)?.validate()?;
+    Config::parse(&output, Path::new("updated configuration"))?;
     Ok(output)
 }
 

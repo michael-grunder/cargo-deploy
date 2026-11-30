@@ -14,7 +14,7 @@ use tempfile::TempDir;
 use crate::{
     artifact, install,
     output::{self, Status, status},
-    plan::{Destination, Job, Plan},
+    plan::{Destination, Job, Operation, Plan},
     process,
     progress::{JobProgress, Reporter},
     project::Project,
@@ -145,6 +145,9 @@ fn worker(
 ) -> Summary {
     let start = Instant::now();
     progress.started();
+    if job.operation == Operation::CargoInstall {
+        return install_local_package(job, project, verbose, progress);
+    }
     let (_snapshots, artifacts) =
         match build(job, project, sources, verbose, progress) {
             Ok(result) => result,
@@ -203,6 +206,86 @@ fn worker(
         });
     }
     summary
+}
+
+/// Cargo owns both the build and installation transaction, including its
+/// package tracking. Do not copy its artifacts again after it succeeds.
+fn install_local_package(
+    job: &Job,
+    project: &Project,
+    verbose: bool,
+    progress: &JobProgress,
+) -> Summary {
+    let start = Instant::now();
+    let result = (|| -> Result<()> {
+        progress.locking_local();
+        let _lock = lock_local(&project.target_dir)?;
+        progress.building();
+        let mut command = local_command(job, project)?;
+        configure_progress(&mut command, progress);
+        // A successful cargo install may emit no artifacts when up to date.
+        // Its exit status, rather than artifact discovery, confirms installation.
+        let mut artifacts = Artifacts::new();
+        process::build_output(
+            &mut command,
+            verbose,
+            |line| {
+                let parsed = artifact::parse(
+                    line,
+                    &project.manifest,
+                    &project.bins,
+                    &mut artifacts,
+                )?;
+                if let Some(target) = parsed.compiled {
+                    progress.artifact_compiled(&target);
+                }
+                Ok(parsed.diagnostics)
+            },
+            |line| progress.cargo_stderr(line),
+        )
+        .context("local cargo install")
+    })();
+    if let Err(error) = result {
+        progress.build_failed(&error);
+        return Summary::build_failed(job);
+    }
+    progress.built(start.elapsed(), 1);
+    let destination = &job.destinations[0];
+    for binary in &project.bins {
+        progress.installed_binary(
+            &destination.name,
+            &destination.directory.join(binary),
+        );
+    }
+    progress.deployed(0, &destination.directory, &project.bins);
+    Summary {
+        builds_ok: 1,
+        installed: 1,
+        ..Summary::default()
+    }
+}
+
+fn local_command(job: &Job, project: &Project) -> Result<Command> {
+    let (program, arguments) =
+        job.command.split_first().context("empty build command")?;
+    let mut command = if program == "cargo" {
+        Command::new(process::cargo())
+    } else {
+        Command::new(program)
+    };
+    command
+        .args(arguments)
+        .current_dir(&project.root)
+        .env("CARGO_TARGET_DIR", &project.target_dir);
+    Ok(command)
+}
+
+fn configure_progress(command: &mut Command, progress: &JobProgress) {
+    if progress.wants_cargo_progress() {
+        command
+            .env("CARGO_TERM_PROGRESS_WHEN", "always")
+            .env("CARGO_TERM_PROGRESS_WIDTH", "120");
+    }
 }
 
 fn install_all(
@@ -269,22 +352,8 @@ fn build_local(
     // the artifacts between Cargo reporting and copying them.
     let _lock = lock_local(&project.target_dir)?;
     progress.building();
-    let (program, arguments) =
-        job.command.split_first().context("empty build command")?;
-    let mut command = if program == "cargo" {
-        Command::new(process::cargo())
-    } else {
-        Command::new(program)
-    };
-    command
-        .args(arguments)
-        .current_dir(&project.root)
-        .env("CARGO_TARGET_DIR", &project.target_dir);
-    if progress.wants_cargo_progress() {
-        command
-            .env("CARGO_TERM_PROGRESS_WHEN", "always")
-            .env("CARGO_TERM_PROGRESS_WIDTH", "120");
-    }
+    let mut command = local_command(job, project)?;
+    configure_progress(&mut command, progress);
     let artifacts = run_build(
         job,
         &mut command,

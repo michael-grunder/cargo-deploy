@@ -40,7 +40,7 @@ if name == 'cargo':
             sys.exit(1)
         print('cargo 1.100.0')
         sys.exit(0)
-    if not args or args[0] not in ('build', 'zigbuild'):
+    if not args or args[0] not in ('build', 'zigbuild', 'install'):
         os.execv(os.environ['REAL_CARGO'], [os.environ['REAL_CARGO']] + args)
     if os.environ.get('MOCK_CARGO_PROGRESS'):
         if os.environ.get('CARGO_TERM_PROGRESS_WHEN') != 'always' or not os.environ.get('CARGO_TERM_PROGRESS_WIDTH'):
@@ -63,6 +63,8 @@ if name == 'cargo':
     if os.environ.get('MOCK_CARGO_PROGRESS'):
         print('    Finished `release` profile [optimized] target(s) in 0.10s', file=sys.stderr, flush=True)
     manifest = Path.cwd() / 'Cargo.toml'
+    if '--path' in args:
+        manifest = Path(args[args.index('--path') + 1]) / 'Cargo.toml'
     if '--manifest-path' in args:
         manifest = Path(args[args.index('--manifest-path') + 1]).resolve()
     target = Path(os.environ.get('CARGO_TARGET_DIR', 'target'))
@@ -82,6 +84,14 @@ if name == 'cargo':
                 'overflow_checks':False, 'test':False},
             'features':[], 'filenames':[str(artifact)],
             'executable':str(artifact), 'fresh':False}))
+    if args[0] == 'install':
+        if os.environ.get('FAIL_CARGO_INSTALL'):
+            print('controlled cargo installation failure', file=sys.stderr)
+            sys.exit(43)
+        root = Path(args[args.index('--root') + 1])
+        (root / 'bin').mkdir(parents=True, exist_ok=True)
+        for binary in bins:
+            (root / 'bin' / binary).write_text('installed by cargo\n')
     sys.exit(0)
 
 if name == 'ssh':
