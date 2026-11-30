@@ -1,9 +1,9 @@
-# cargo-deploy
+# cargo-ssh-deploy
 
 Build Rust binaries once per configured builder and install them across a
 private network over SSH.
 
-`cargo deploy` synchronizes your current workspace, including uncommitted
+`cargo ssh-deploy` synchronizes your current workspace, including uncommitted
 changes, builds on independent builders concurrently, and atomically
 replaces the executables on every destination. It needs no remote agent,
 Git push, per-project deployment file, or privileged installation.
@@ -30,9 +30,13 @@ cargo install --path .
 
 Use current stable Rust (edition 2024). Linux and macOS are supported.
 
+This installs `cargo-ssh-deploy`, invoked as `cargo ssh-deploy` or directly
+as `cargo-ssh-deploy`. The GitHub repository remains
+[`michael-grunder/cargo-deploy`](https://github.com/michael-grunder/cargo-deploy).
+
 ## Prerequisites
 
-**Initiating machine** (where you run `cargo deploy`):
+**Initiating machine** (where you run `cargo ssh-deploy`):
 
 - Cargo, for project discovery.
 - For remote builders or destinations: OpenSSH `ssh` and `scp` with SFTP
@@ -60,15 +64,15 @@ passwords are prompted for, and host-key verification remains enabled.
 
 ```sh
 # Register machines by their existing SSH aliases.
-cargo deploy add hydra
-cargo deploy add m4
+cargo ssh-deploy add hydra
+cargo ssh-deploy add m4
 
 # Verify connectivity and build prerequisites.
-cargo deploy --check
+cargo ssh-deploy --check
 
 # From a Rust project: preview, then deploy.
-cargo deploy --dry-run
-cargo deploy
+cargo ssh-deploy --dry-run
+cargo ssh-deploy
 ```
 
 ## Configuration
@@ -76,10 +80,15 @@ cargo deploy
 ### Location
 
 The global configuration file is
-`$XDG_CONFIG_HOME/cargo-deploy/config.toml`, or
-`~/.config/cargo-deploy/config.toml` when `XDG_CONFIG_HOME` is unset or
+`$XDG_CONFIG_HOME/cargo-ssh-deploy/config.toml`, or
+`~/.config/cargo-ssh-deploy/config.toml` when `XDG_CONFIG_HOME` is unset or
 empty. The same location is used on Linux and macOS. Override it with
 `--config PATH`.
+
+If upgrading from `cargo-deploy`, move your existing configuration to the
+new location or pass its old path with `--config`. The default remote cache
+is now `~/.cache/cargo-ssh-deploy`; set `build-dir = "~/.cache/cargo-deploy"`
+to reuse existing caches. Existing files are not moved or deleted automatically.
 
 Missing configuration is an error, except for `add`, which creates it.
 Malformed configuration is always an error. There is no per-project
@@ -93,7 +102,7 @@ runs **three builds and five installations**:
 ```toml
 [defaults]
 install-dir = "~/.local/bin"
-build-dir = "~/.cache/cargo-deploy"
+build-dir = "~/.cache/cargo-ssh-deploy"
 profile = "release"
 locked = true
 
@@ -142,7 +151,7 @@ binaries. Each destination names exactly one builder.
 
 Assign destinations based on actual binary compatibility. Matching
 architectures or target triples alone do not ensure compatible libc, shared
-libraries, OS versions, or CPU features, so cargo-deploy never infers
+libraries, OS versions, or CPU features, so cargo-ssh-deploy never infers
 compatibility.
 
 ### Reference
@@ -152,7 +161,7 @@ compatibility.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `install-dir` | `"~/.local/bin"` | Destination directory for binaries. |
-| `build-dir` | `"~/.cache/cargo-deploy"` | Persistent cache directory on remote builders. |
+| `build-dir` | `"~/.cache/cargo-ssh-deploy"` | Persistent cache directory on remote builders. |
 | `profile` | `"release"` | Cargo build profile. |
 | `locked` | `true` | Pass `--locked` to Cargo. |
 
@@ -195,7 +204,7 @@ options in your SSH configuration.
   unsupported, and environment variables are not substituted.
 - Relative remote directories are relative to the SSH session's initial
   directory. Relative local install directories are relative to the
-  directory where cargo-deploy was invoked.
+  directory where cargo-ssh-deploy was invoked.
 - `identity-file` always names a file on the initiating machine and is
   passed to every SSH, scp, and rsync connection for that machine. `~/`
   expands locally; relative paths are relative to the invoking directory, so
@@ -204,14 +213,14 @@ options in your SSH configuration.
 
 ## Registering hosts
 
-`cargo deploy add` registers a machine using its existing SSH alias or
+`cargo ssh-deploy add` registers a machine using its existing SSH alias or
 `user@host`:
 
 ```sh
-cargo deploy add hydra
-cargo deploy add mike@192.168.1.50 --name arm-server \
+cargo ssh-deploy add hydra
+cargo ssh-deploy add mike@192.168.1.50 --name arm-server \
   --identity-file ~/.ssh/deploy_ed25519
-cargo deploy add cthulhu --builder hydra
+cargo ssh-deploy add cthulhu --builder hydra
 ```
 
 | Option | Meaning |
@@ -224,7 +233,7 @@ cargo deploy add cthulhu --builder hydra
 
 `add` checks SSH connectivity, detects the remote OS and architecture, and
 creates a destination with its own native builder. The builder's `target` is
-read from `rustc -vV` when available; cargo-deploy never guesses a Linux ABI
+read from `rustc -vV` when available; cargo-ssh-deploy never guesses a Linux ABI
 from `uname`. Without a detected triple, `target` is omitted and Cargo uses
 its native default. If Rust or Cargo is missing, registration still succeeds
 with a prerequisite warning. `add` never installs software; use `--check`
@@ -252,17 +261,17 @@ systems, and malformed existing configuration leave the file unchanged.
 Run from within a package, or pass a manifest:
 
 ```sh
-cargo deploy
-cargo deploy --host hydra --host m4
-cargo deploy --group linux --host m1
-cargo deploy -p my-app --bin my-app --features "tls,cli"
-cargo deploy --manifest-path ../my-app/Cargo.toml --profile dev --unlocked
-cargo deploy --dry-run
-cargo deploy --check
-cargo deploy list
-cargo deploy --list-hosts --list-builders
-cargo deploy --verbose
-cargo-deploy --help
+cargo ssh-deploy
+cargo ssh-deploy --host hydra --host m4
+cargo ssh-deploy --group linux --host m1
+cargo ssh-deploy -p my-app --bin my-app --features "tls,cli"
+cargo ssh-deploy --manifest-path ../my-app/Cargo.toml --profile dev --unlocked
+cargo ssh-deploy --dry-run
+cargo ssh-deploy --check
+cargo ssh-deploy list
+cargo ssh-deploy --list-hosts --list-builders
+cargo ssh-deploy --verbose
+cargo-ssh-deploy --help
 ```
 
 | Option | Meaning |
@@ -302,7 +311,7 @@ installed. Local Cargo invocations honor the `CARGO` environment variable.
 
 ### Inspecting without deploying
 
-`cargo deploy list` shows a table of destinations with their SSH hosts,
+`cargo ssh-deploy list` shows a table of destinations with their SSH hosts,
 builders, Rust targets (`native` when none is configured), and effective
 install directories, followed by groups. `--list-hosts` and
 `--list-builders` print the same configuration as plain lines. Listing
@@ -370,13 +379,13 @@ For cross-compilation, configure an already provisioned builder:
 host = "hydra"
 target = "aarch64-unknown-linux-gnu"
 command = ["cargo", "zigbuild"]
-build-dir = "~/build caches/cargo-deploy"
+build-dir = "~/build caches/cargo-ssh-deploy"
 
 [hosts.pi]
 builder = "arm-cross"
 ```
 
-cargo-deploy appends the package, binary, profile, feature, lockfile,
+cargo-ssh-deploy appends the package, binary, profile, feature, lockfile,
 target, and JSON message-format arguments to any `command`. A custom command
 must accept those arguments and emit Cargo compiler-artifact messages.
 Toolchains, linkers, SDKs, and cross-compilation tools are your
@@ -411,7 +420,7 @@ The following are always excluded, even if tracked:
 
 - `.git`, Cargo `target` directories, and the target directory reported by
   Cargo. Source modules named `target` (such as `src/target/`) are kept.
-- `.cargo-deploy-*` temporary paths.
+- `.cargo-ssh-deploy-*` and legacy `.cargo-deploy-*` temporary paths.
 - `.env*`, `.ssh`, `.aws`, `.gnupg`, `credentials`, `credentials.toml`,
   `id_rsa`, `id_ed25519`, `*.pem`, and `*.key`.
 
@@ -458,7 +467,7 @@ bookkeeping is not touched.
 ## Troubleshooting
 
 - **Authentication or unknown host key:** establish trusted SSH access with
-  your SSH configuration first, then run `cargo deploy --check`. Batch mode
+  your SSH configuration first, then run `cargo ssh-deploy --check`. Batch mode
   cannot prompt for passwords or new host keys.
 - **Cargo or rsync not found over SSH:** remote commands prepend
   `${CARGO_HOME:-$HOME/.cargo}/bin`, `~/.local/bin`, `/opt/homebrew/bin`,
@@ -472,7 +481,7 @@ bookkeeping is not touched.
   locally, or pass `--unlocked`. Lockfile changes made on a builder stay
   there.
 - **Workspace locked:** find the builder directory in the error or the
-  `--dry-run` plan. Verify that no cargo-deploy, Cargo, or rsync process is
+  `--dry-run` plan. Verify that no cargo-ssh-deploy, Cargo, or rsync process is
   using it, then remove only `lock/sync-complete`, `lock/build-complete`,
   and the empty `lock` directory. Never remove a lock just because it is
   old.
@@ -488,7 +497,7 @@ bookkeeping is not touched.
   `.cargo/config.toml` files outside the synchronized tree are not copied.
   Builders may need equivalent configuration.
 - **Concurrent ordinary Cargo builds:** the local snapshot lock coordinates
-  cargo-deploy invocations only, not other tools that modify the same
+  cargo-ssh-deploy invocations only, not other tools that modify the same
   artifacts.
 
 ## Known limitations

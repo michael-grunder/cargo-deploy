@@ -1,6 +1,6 @@
 [defaults]
 install-dir = "~/.local/bin"
-build-dir = "~/.cache/cargo-deploy"
+build-dir = "~/.cache/cargo-ssh-deploy"
 profile = "release"
 locked = true
 

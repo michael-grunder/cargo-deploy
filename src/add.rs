@@ -77,7 +77,7 @@ pub fn run(options: &Add, path: &Path, verbose: bool) -> Result<()> {
     if options.builder.is_none() && (!machine.cargo || machine.target.is_none())
     {
         output::warning(&format!(
-            "Build prerequisite missing on {}: install a working Rust/Cargo toolchain before deploying. Run cargo deploy --check to verify readiness.",
+            "Build prerequisite missing on {}: install a working Rust/Cargo toolchain before deploying. Run cargo ssh-deploy --check to verify readiness.",
             options.ssh_host
         ));
     }
@@ -90,7 +90,7 @@ fn probe(
     verbose: bool,
 ) -> Result<Machine> {
     let script = format!(
-        "set -eu; {} printf 'cargo-deploy-os='; uname -s; printf 'cargo-deploy-arch='; uname -m; if info=$(rustc -vV 2>/dev/null); then printf '%s\\n' \"$info\"; fi; if cargo --version >/dev/null 2>&1; then echo cargo-deploy-cargo=yes; else echo cargo-deploy-cargo=no; fi",
+        "set -eu; {} printf 'cargo-ssh-deploy-os='; uname -s; printf 'cargo-ssh-deploy-arch='; uname -m; if info=$(rustc -vV 2>/dev/null); then printf '%s\\n' \"$info\"; fi; if cargo --version >/dev/null 2>&1; then echo cargo-ssh-deploy-cargo=yes; else echo cargo-ssh-deploy-cargo=no; fi",
         remote::CARGO_PATH
     );
     let remote = Remote {
@@ -110,12 +110,12 @@ fn parse_probe(output: &str) -> Result<Machine> {
         Ok(result)
     };
     let os =
-        field("cargo-deploy-os=")?.context("missing OS in SSH response")?;
+        field("cargo-ssh-deploy-os=")?.context("missing OS in SSH response")?;
     ensure!(
         matches!(os, "Linux" | "Darwin"),
         "unsupported remote OS {os:?}; expected Linux or Darwin"
     );
-    let arch = field("cargo-deploy-arch=")?
+    let arch = field("cargo-ssh-deploy-arch=")?
         .context("missing architecture in SSH response")?;
     ensure!(
         !arch.is_empty()
@@ -134,7 +134,7 @@ fn parse_probe(output: &str) -> Result<Machine> {
             "invalid Rust host triple {target:?}"
         );
     }
-    let cargo = match field("cargo-deploy-cargo=")? {
+    let cargo = match field("cargo-ssh-deploy-cargo=")? {
         Some("yes") => true,
         Some("no") => false,
         _ => bail!("missing Cargo availability in SSH response"),
@@ -268,7 +268,7 @@ fn save(
         machine,
     )?;
     let mut temporary = tempfile::Builder::new()
-        .prefix(".cargo-deploy-config-")
+        .prefix(".cargo-ssh-deploy-config-")
         .tempfile_in(parent)?;
     temporary.write_all(output.as_bytes())?;
     if input.is_some() {
@@ -395,14 +395,14 @@ mod tests {
             ("Linux", "aarch64", "aarch64-unknown-linux-musl"),
             ("Darwin", "arm64", "aarch64-apple-darwin"),
         ] {
-            let machine = parse_probe(&format!("banner\ncargo-deploy-os={os}\ncargo-deploy-arch={arch}\nrustc 1.100\nhost: {target}\ncargo-deploy-cargo=yes\n")).unwrap();
+            let machine = parse_probe(&format!("banner\ncargo-ssh-deploy-os={os}\ncargo-ssh-deploy-arch={arch}\nrustc 1.100\nhost: {target}\ncargo-ssh-deploy-cargo=yes\n")).unwrap();
             assert_eq!(machine.target.as_deref(), Some(target));
             assert_eq!(machine.arch, arch);
         }
-        let missing = parse_probe("cargo-deploy-os=Linux\ncargo-deploy-arch=x86_64\ncargo-deploy-cargo=no\n").unwrap();
+        let missing = parse_probe("cargo-ssh-deploy-os=Linux\ncargo-ssh-deploy-arch=x86_64\ncargo-ssh-deploy-cargo=no\n").unwrap();
         assert_eq!(missing.target, None);
         assert!(!missing.cargo);
-        assert!(parse_probe("cargo-deploy-os=Windows\ncargo-deploy-arch=AMD64\ncargo-deploy-cargo=no\n").is_err());
-        assert!(parse_probe("cargo-deploy-os=Linux\ncargo-deploy-arch=\ncargo-deploy-cargo=yes\n").is_err());
+        assert!(parse_probe("cargo-ssh-deploy-os=Windows\ncargo-ssh-deploy-arch=AMD64\ncargo-ssh-deploy-cargo=no\n").is_err());
+        assert!(parse_probe("cargo-ssh-deploy-os=Linux\ncargo-ssh-deploy-arch=\ncargo-ssh-deploy-cargo=yes\n").is_err());
     }
 }

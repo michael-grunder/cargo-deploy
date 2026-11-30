@@ -53,7 +53,7 @@ impl Sources {
 
     pub fn filter_file(&self, root: &Path) -> Result<NamedTempFile> {
         let mut file = tempfile::Builder::new()
-            .prefix(".cargo-deploy-")
+            .prefix(".cargo-ssh-deploy-")
             .tempfile()?;
         for path in &self.paths {
             let relative = path.strip_prefix(root)?.to_str().context(
@@ -206,6 +206,7 @@ fn excluded(path: &Path, root: &Path, target: &Path) -> bool {
                 | "id_rsa"
                 | "id_ed25519"
         ) || name.starts_with(".env")
+            || name.starts_with(".cargo-ssh-deploy-")
             || name.starts_with(".cargo-deploy-")
             || name.ends_with(".pem")
             || name.ends_with(".key")
@@ -227,6 +228,8 @@ mod tests {
             "secret.pem",
             "nested/.aws/config",
             "custom-cache/a",
+            ".cargo-ssh-deploy-transfer",
+            "nested/.cargo-deploy-transfer",
         ] {
             assert!(excluded(
                 &root.join(name),

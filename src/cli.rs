@@ -8,7 +8,7 @@ use clap::{
 // Independent CLI switches directly mirror the specified Cargo interface.
 #[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Parser)]
-#[command(version, about, name = "cargo deploy")]
+#[command(version, about, name = "cargo ssh-deploy")]
 pub struct Cli {
     #[command(subcommand)]
     pub action: Option<Action>,
@@ -106,7 +106,7 @@ pub fn parse() -> Cli {
 
 pub fn normalize(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     let mut args: Vec<_> = args.into_iter().collect();
-    if args.get(1).is_some_and(|arg| arg == "deploy") {
+    if args.get(1).is_some_and(|arg| arg == "ssh-deploy") {
         args.remove(1);
     }
     args
@@ -122,8 +122,8 @@ mod tests {
             values.iter().map(OsString::from).collect::<Vec<_>>()
         };
         assert_eq!(
-            normalize(args(&["exe", "deploy", "--host", "deploy"])),
-            args(&["exe", "--host", "deploy"])
+            normalize(args(&["exe", "ssh-deploy", "--host", "ssh-deploy"])),
+            args(&["exe", "--host", "ssh-deploy"])
         );
         assert_eq!(
             normalize(args(&["exe", "--help"])),

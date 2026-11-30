@@ -59,12 +59,12 @@ impl Fixture {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-deploy"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-ssh-deploy"));
         let mut path = vec![self.tools.clone()];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         command
             .current_dir(&self.project)
-            .args(["deploy", "--config"])
+            .args(["ssh-deploy", "--config"])
             .arg(&self.config)
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("CARGO", self.tools.join("cargo"))
@@ -106,8 +106,8 @@ impl Fixture {
             .args([
                 "-c",
                 include_str!("fixtures/terminal.py"),
-                env!("CARGO_BIN_EXE_cargo-deploy"),
-                "deploy",
+                env!("CARGO_BIN_EXE_cargo-ssh-deploy"),
+                "ssh-deploy",
                 "--config",
             ])
             .arg(&self.config)
@@ -143,6 +143,49 @@ fn assert_ok(output: &Output) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn renamed_binary_runs_directly_and_as_a_cargo_subcommand() {
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_cargo-ssh-deploy"));
+    let mut path = vec![binary.parent().unwrap().to_path_buf()];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    for option in ["--help", "--version"] {
+        let direct = Command::new(&binary).arg(option).output().unwrap();
+        assert_ok(&direct);
+        let cargo = Command::new(env!("CARGO"))
+            .args(["ssh-deploy", option])
+            .env("PATH", std::env::join_paths(&path).unwrap())
+            .output()
+            .unwrap();
+        assert_ok(&cargo);
+        assert_eq!(direct.stdout, cargo.stdout);
+        assert!(String::from_utf8_lossy(&cargo.stdout).contains("ssh-deploy"));
+    }
+}
+
+#[test]
+fn default_config_uses_the_renamed_directory() {
+    let temporary = tempfile::tempdir().unwrap();
+    for xdg in [Some("xdg"), None] {
+        let base = temporary.path().join(xdg.unwrap_or(".config"));
+        let config = base.join("cargo-ssh-deploy/config.toml");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(config, "").unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-ssh-deploy"));
+        command.arg("list").env("HOME", temporary.path());
+        if xdg.is_some() {
+            command.env("XDG_CONFIG_HOME", &base);
+        } else {
+            command.env_remove("XDG_CONFIG_HOME");
+        }
+        let output = command.output().unwrap();
+        assert_ok(&output);
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("cargo ssh-deploy add")
+        );
+    }
 }
 
 const REMOTE: &str = r#"
@@ -919,7 +962,7 @@ fn list_handles_an_empty_config_and_rejects_malformed_config() {
     assert_ok(&output);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("No targets configured"));
-    assert!(text.contains("cargo deploy add"));
+    assert!(text.contains("cargo ssh-deploy add"));
     fs::write(&fixture.config, "[hosts.bad]\nbuilder='missing'").unwrap();
     let output = fixture.output(&["list"]);
     assert!(!output.status.success());
@@ -942,7 +985,7 @@ fn list_terminal_output_respects_color_and_terminal_capabilities() {
             .args([
                 "-c",
                 include_str!("fixtures/terminal.py"),
-                env!("CARGO_BIN_EXE_cargo-deploy"),
+                env!("CARGO_BIN_EXE_cargo-ssh-deploy"),
                 "list",
                 "--config",
             ])

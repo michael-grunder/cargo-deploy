@@ -208,7 +208,7 @@ fn accessible(directory: &Path) -> Result<()> {
     );
     // Probe effective permissions and ACLs, removing the file immediately.
     tempfile::Builder::new()
-        .prefix(".cargo-deploy-check-")
+        .prefix(".cargo-ssh-deploy-check-")
         .tempfile_in(parent)
         .with_context(|| {
             format!("destination is not writable: {}", directory.display())

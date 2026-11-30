@@ -90,7 +90,7 @@ fn local(directory: &Path, binary: &str, source: &Path) -> Result<()> {
     fs::create_dir_all(directory)
         .with_context(|| format!("create {}", directory.display()))?;
     let mut temporary = tempfile::Builder::new()
-        .prefix(".cargo-deploy-")
+        .prefix(".cargo-ssh-deploy-")
         .tempfile_in(directory)
         .with_context(|| {
             format!("stage executable in {}", directory.display())
@@ -124,7 +124,7 @@ fn remote_install(
     let expected = file.metadata()?.len();
     // cat can succeed on a truncated SSH stream; verify its exact byte count.
     let script = format!(
-        "set -eu; dir={directory}; mkdir -p \"$dir\"; cd -P \"$dir\"; tmp=$(mktemp .cargo-deploy-XXXXXXXXXX); trap 'rm -f \"$tmp\"' EXIT; trap 'exit 1' HUP INT TERM; cat > \"$tmp\"; test \"$(wc -c < \"$tmp\" | tr -d ' ')\" = {expected}; chmod 755 \"$tmp\"; test ! -d {binary}; mv -f \"$tmp\" {binary}"
+        "set -eu; dir={directory}; mkdir -p \"$dir\"; cd -P \"$dir\"; tmp=$(mktemp .cargo-ssh-deploy-XXXXXXXXXX); trap 'rm -f \"$tmp\"' EXIT; trap 'exit 1' HUP INT TERM; cat > \"$tmp\"; test \"$(wc -c < \"$tmp\" | tr -d ' ')\" = {expected}; chmod 755 \"$tmp\"; test ! -d {binary}; mv -f \"$tmp\" {binary}"
     );
     let mut command = remote.command(&script)?;
     process::show(&command, verbose);

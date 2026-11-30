@@ -21,9 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `cargo deploy list` displays configured destinations, builders, Rust targets,
+- `cargo ssh-deploy list` displays configured destinations, builders, Rust targets,
   install directories, and groups without connecting to hosts.
-- `cargo deploy add SSH-HOST` registers reachable SSH aliases or `user@host`
+- `cargo ssh-deploy add SSH-HOST` registers reachable SSH aliases or `user@host`
   destinations, detects OS/architecture and available Rust host triples, and
   preserves existing configuration comments and settings.
 - Optional explicit identity files for registration, builders, and destinations,
@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Renamed the crate and executable to `cargo-ssh-deploy`, invoked with
+  `cargo ssh-deploy`. Default configuration and remote cache directories
+  now use `cargo-ssh-deploy`; existing configs can be moved or selected with
+  `--config`, and an explicit `build-dir` can reuse existing caches.
+  The GitHub repository remains `michael-grunder/cargo-deploy`.
 - Interactive TTY deployments now render Cargo-style live-updating progress
   with one colored line per deploy target across transfer, build, retrieval,
   and installation phases, including live `cargo build` crate progress bars

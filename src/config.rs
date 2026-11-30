@@ -35,7 +35,7 @@ impl Default for Defaults {
     fn default() -> Self {
         Self {
             install_dir: "~/.local/bin".into(),
-            build_dir: "~/.cache/cargo-deploy".into(),
+            build_dir: "~/.cache/cargo-ssh-deploy".into(),
             profile: "release".into(),
             locked: true,
         }
@@ -105,7 +105,7 @@ pub fn default_path() -> Result<PathBuf> {
         Some(value) if !value.is_empty() => PathBuf::from(value),
         _ => home()?.join(".config"),
     };
-    Ok(base.join("cargo-deploy/config.toml"))
+    Ok(base.join("cargo-ssh-deploy/config.toml"))
 }
 
 pub fn local_path(path: &Path) -> Result<PathBuf> {
@@ -287,6 +287,10 @@ mod tests {
         let config = example();
         config.validate().unwrap();
         assert!(config.defaults.locked);
+        assert_eq!(
+            config.defaults.build_dir,
+            Path::new("~/.cache/cargo-ssh-deploy")
+        );
         assert_eq!(config.defaults.profile, "release");
         assert_eq!(config.defaults.install_dir, Path::new("~/.local/bin"));
         assert_eq!(

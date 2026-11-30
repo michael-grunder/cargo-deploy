@@ -236,7 +236,7 @@ fn build(
     progress: &JobProgress,
 ) -> Result<(TempDir, Artifacts)> {
     let snapshots = tempfile::Builder::new()
-        .prefix(".cargo-deploy-")
+        .prefix(".cargo-ssh-deploy-")
         .tempdir()
         .context("create artifact snapshot directory")?;
     let directory = snapshots.path();
@@ -408,6 +408,7 @@ fn snapshot(
 fn lock_local(target: &Path) -> Result<File> {
     fs::create_dir_all(target)
         .with_context(|| format!("create {}", target.display()))?;
+    // Keep the lock shared with binaries installed under the former name.
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -498,7 +499,7 @@ impl RemoteLock {
     ) -> Result<Self> {
         let directory = remote::path(directory)?;
         // Creating source/ and target/ is idempotent and safe before taking
-        // the lock; cargo-deploy never creates symlinks in its workspaces.
+        // the lock; cargo-ssh-deploy never creates symlinks in its workspaces.
         let script = format!(
             "set -eu; dir={directory}; test ! -L \"$dir\"; mkdir -p \"$dir\"; cd -P \"$dir\"; test ! -L source; test ! -L target; mkdir -p source target; if ! mkdir lock; then echo 'workspace locked: another deployment or a stale lock; remove lock only after verifying no deployment is running' >&2; exit 1; fi; printf '%s\\n' \"$PWD\""
         );

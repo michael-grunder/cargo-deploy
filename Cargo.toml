@@ -1,5 +1,5 @@
 [package]
-name = "cargo-deploy"
+name = "cargo-ssh-deploy"
 version = "0.1.0"
 edition = "2024"
 description = "Build and atomically deploy Rust binaries over SSH"

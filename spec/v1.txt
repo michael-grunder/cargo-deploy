@@ -1,11 +1,11 @@
-# cargo-deploy — V1 Specification
+# cargo-ssh-deploy — V1 Specification
 
 ## Overview
 
-cargo-deploy is a Cargo custom subcommand for building and installing
+cargo-ssh-deploy is a Cargo custom subcommand for building and installing
 Rust binaries across multiple machines on a private network.
 
-It should allow a developer to run `cargo deploy` from any Rust project
+It should allow a developer to run `cargo ssh-deploy` from any Rust project
 and have its binaries compiled and installed on configured machines
 without manually synchronizing source code or invoking remote builds.
 
@@ -28,9 +28,9 @@ All remote operations should use existing SSH infrastructure.
 ## Implementation
 
 - Language: Rust.
-- Package name: cargo-deploy.
-- Executable name: cargo-deploy.
-- Invocation: cargo deploy.
+- Package name: cargo-ssh-deploy.
+- Executable name: cargo-ssh-deploy.
+- Invocation: cargo ssh-deploy.
 - Use the latest stable Rust edition.
 - Use standard threads for concurrency unless there is a compelling
   reason to introduce an asynchronous runtime.
@@ -39,7 +39,7 @@ All remote operations should use existing SSH infrastructure.
 
 Cargo passes the subcommand name as an additional argument when
 invoking an external subcommand. Handle this correctly while also
-allowing cargo-deploy to be invoked directly.
+allowing cargo-ssh-deploy to be invoked directly.
 
 Use the CARGO environment variable when invoking Cargo locally,
 falling back to `cargo` if it is not defined.
@@ -60,11 +60,11 @@ Avoid unnecessary dependencies.
 
 The configuration file is located at:
 
-    $XDG_CONFIG_HOME/cargo-deploy/config.toml
+    $XDG_CONFIG_HOME/cargo-ssh-deploy/config.toml
 
 If XDG_CONFIG_HOME is not defined, use:
 
-    ~/.config/cargo-deploy/config.toml
+    ~/.config/cargo-ssh-deploy/config.toml
 
 Use this convention on both Linux and macOS.
 
@@ -74,7 +74,7 @@ Example configuration:
 
     [defaults]
     install-dir = "~/.local/bin"
-    build-dir = "~/.cache/cargo-deploy"
+    build-dir = "~/.cache/cargo-ssh-deploy"
     profile = "release"
     locked = true
 
@@ -122,7 +122,7 @@ Optional global defaults.
 
     build-dir: string
         Persistent build directory on builders.
-        Default: ~/.cache/cargo-deploy
+        Default: ~/.cache/cargo-ssh-deploy
 
     profile: string
         Cargo build profile.
@@ -156,7 +156,7 @@ A map of named build configurations.
             command = ["cargo", "zigbuild"]
 
         This permits alternative build tools without requiring
-        cargo-deploy to implement cross-compilation itself.
+        cargo-ssh-deploy to implement cross-compilation itself.
 
 ### hosts
 
@@ -202,7 +202,7 @@ configuration file is malformed.
 
 ## Command-line interface
 
-    cargo deploy [OPTIONS]
+    cargo ssh-deploy [OPTIONS]
 
 By default, deploy all selected package binaries to every configured
 host.
@@ -342,8 +342,8 @@ remote build directory.
 
 For example:
 
-    ~/.cache/cargo-deploy/nvimupdate-<project-id>/source/
-    ~/.cache/cargo-deploy/nvimupdate-<project-id>/target/
+    ~/.cache/cargo-ssh-deploy/nvimupdate-<project-id>/source/
+    ~/.cache/cargo-ssh-deploy/nvimupdate-<project-id>/target/
 
 The project identifier should be deterministic and distinguish projects
 with identical names. A hash of the canonical local workspace path
@@ -356,7 +356,7 @@ Exclude:
 
 - Cargo target directories.
 - .git directories.
-- cargo-deploy's own temporary files.
+- cargo-ssh-deploy's own temporary files.
 
 Do not delete or synchronize over the persistent build cache.
 
@@ -440,7 +440,7 @@ Deploy to multiple destinations concurrently where practical.
 
 Avoid unbounded thread creation.
 
-Ensure concurrent cargo-deploy invocations cannot modify the same
+Ensure concurrent cargo-ssh-deploy invocations cannot modify the same
 persistent remote source directory while another build is using it.
 
 Use an appropriate per-project remote locking mechanism.
@@ -556,7 +556,7 @@ Show independent progress for each builder and deployment host.
 
 Example:
 
-    $ cargo deploy
+    $ cargo ssh-deploy
 
     Deploying nvimupdate v0.2.0
 
@@ -698,7 +698,7 @@ model.
 Given a configured network containing two x86-64 Linux machines,
 two ARM64 macOS machines, and one ARM64 Linux machine:
 
-    cargo deploy
+    cargo ssh-deploy
 
 Should:
 

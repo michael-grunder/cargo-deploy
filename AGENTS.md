@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-cargo-deploy is a Cargo custom subcommand for building and deploying
+cargo-ssh-deploy is a Cargo custom subcommand for building and deploying
 Rust binaries across multiple machines over SSH.
 
 The project prioritizes correctness, reliability, performance,
@@ -247,7 +247,7 @@ clearly justify one.
 - Avoid busy waiting.
 - Document synchronization invariants.
 
-Consider concurrent invocations of cargo-deploy, not just concurrency
+Consider concurrent invocations of cargo-ssh-deploy, not just concurrency
 within a single invocation.
 
 Persistent build directories and shared resources must not be
@@ -384,7 +384,7 @@ Before adding a dependency, consider:
 
 Avoid adding large frameworks for small problems.
 
-Commit Cargo.lock because cargo-deploy is an application.
+Commit Cargo.lock because cargo-ssh-deploy is an application.
 
 Do not update unrelated dependencies as part of an ordinary change.
 
