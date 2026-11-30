@@ -16,6 +16,7 @@ use crate::{
 pub struct Destination {
     pub name: String,
     pub host: String,
+    pub identity_file: Option<PathBuf>,
     pub directory: PathBuf,
 }
 
@@ -74,6 +75,7 @@ impl Plan {
             job.destinations.push(Destination {
                 name: name.clone(),
                 host: address,
+                identity_file: host.identity_file.clone(),
                 directory,
             });
         }

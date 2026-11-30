@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `cargo deploy add SSH-HOST` registers reachable SSH aliases or `user@host`
+  destinations, detects OS/architecture and available Rust host triples, and
+  preserves existing configuration comments and settings.
+- Optional explicit identity files for registration, builders, and destinations,
+  used consistently by SSH, rsync, SCP, and environment checks.
 - Global configuration for independent builders, destinations, and host groups.
 - Cargo package and binary discovery, feature/profile selection, deployment
   planning, dry runs, configuration listings, and environment checks.

@@ -248,7 +248,11 @@ fn prepare(
             remote::path(&lock.directory.join("target"))?,
             remote::words(&job.arguments(arguments))
         );
-        command = remote::command(&job.builder.host, &script);
+        command = remote::command(
+            &job.builder.host,
+            job.builder.identity_file.as_deref(),
+            &script,
+        )?;
         lock.operation = Some("build-complete");
         remote_lock = Some(lock);
     }
@@ -270,7 +274,13 @@ fn prepare(
                 format!("snapshot artifact {}", path.display())
             })?;
         } else {
-            install::copy_remote(&job.builder.host, path, &snapshot, verbose)?;
+            install::copy_remote(
+                &job.builder.host,
+                job.builder.identity_file.as_deref(),
+                path,
+                &snapshot,
+                verbose,
+            )?;
         }
         *path = snapshot;
     }
@@ -321,7 +331,7 @@ fn sync(
         .arg("--filter")
         .arg(format!("merge {}", filter.path().display()))
         .arg("-e")
-        .arg(format!("ssh {}", remote::SSH_OPTIONS.join(" ")))
+        .arg(remote::rsync_shell(job.builder.identity_file.as_deref())?)
         .arg("--rsync-path")
         .arg(format!("sh -c {} sh", remote::quote(&server)))
         .arg("--")
@@ -340,6 +350,7 @@ fn sync(
 /// It spans synchronization, compilation, and retrieval, never just compilation.
 struct RemoteLock {
     host: String,
+    identity_file: Option<PathBuf>,
     directory: PathBuf,
     verbose: bool,
     held: bool,
@@ -352,7 +363,12 @@ impl RemoteLock {
         let script = format!(
             "set -eu; dir={directory}; test ! -L \"$dir\"; mkdir -p \"$dir\"; cd -P \"$dir\"; if ! mkdir lock; then echo 'workspace locked: another deployment or a stale lock; remove lock only after verifying no deployment is running' >&2; exit 1; fi; printf '%s\\n' \"$PWD\""
         );
-        let value = remote::run(&job.builder.host, &script, verbose)?;
+        let value = remote::run(
+            &job.builder.host,
+            job.builder.identity_file.as_deref(),
+            &script,
+            verbose,
+        )?;
         let directory = PathBuf::from(value.trim_end_matches('\n'));
         ensure!(
             directory.is_absolute()
@@ -361,6 +377,7 @@ impl RemoteLock {
         );
         let lock = Self {
             host: job.builder.host.clone(),
+            identity_file: job.builder.identity_file.clone(),
             directory,
             verbose,
             held: true,
@@ -369,6 +386,7 @@ impl RemoteLock {
         let path = remote::path(&lock.directory)?;
         remote::run(
             &lock.host,
+            lock.identity_file.as_deref(),
             &format!(
                 "set -eu; cd {path}; test ! -L source; test ! -L target; mkdir -p source target"
             ),
@@ -388,6 +406,7 @@ impl RemoteLock {
         let lock = remote::path(&self.directory.join("lock"))?;
         remote::run(
             &self.host,
+            self.identity_file.as_deref(),
             &format!("set -eu; {completed} rm -f {lock}/sync-complete {lock}/build-complete; rmdir {lock}"),
             self.verbose,
         )

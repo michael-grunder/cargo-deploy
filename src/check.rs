@@ -3,7 +3,7 @@ use std::{
     env,
     ffi::OsStr,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     thread,
 };
@@ -22,7 +22,8 @@ pub fn run(
     verbose: bool,
 ) -> Result<()> {
     ensure!(!selected.is_empty(), "no deployment hosts selected");
-    let mut checks: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut checks: BTreeMap<(String, Option<PathBuf>), Vec<String>> =
+        BTreeMap::new();
     let mut builders = BTreeSet::new();
     for name in selected {
         let destination = &config.hosts[name];
@@ -35,7 +36,7 @@ pub fn run(
             accessible(&config::local_path(directory)?)?;
         } else {
             checks
-                .entry(host.into())
+                .entry((host.into(), destination.identity_file.clone()))
                 .or_default()
                 .push(directory_check(directory)?);
         }
@@ -74,7 +75,9 @@ pub fn run(
             status("OK", name, "local builder prerequisites");
         } else {
             needs_transfer = true;
-            let scripts = checks.entry(builder.host.clone()).or_default();
+            let scripts = checks
+                .entry((builder.host.clone(), builder.identity_file.clone()))
+                .or_default();
             scripts.push(format!("command -v cargo >/dev/null; command -v {} >/dev/null; command -v rsync >/dev/null; rsync --protect-args --version", remote::quote(program)));
             scripts.push(directory_check(
                 builder
@@ -102,7 +105,7 @@ pub fn run(
 }
 
 fn run_remote_checks(
-    checks: BTreeMap<String, Vec<String>>,
+    checks: BTreeMap<(String, Option<PathBuf>), Vec<String>>,
     verbose: bool,
 ) -> Result<()> {
     let checks: Vec<_> = checks.into_iter().collect();
@@ -111,10 +114,11 @@ fn run_remote_checks(
         thread::scope(|scope| {
             let workers: Vec<_> = chunk
                 .iter()
-                .map(|(host, scripts)| {
+                .map(|((host, identity), scripts)| {
                     scope.spawn(move || {
                         remote::run(
                             host,
+                            identity.as_deref(),
                             &format!(
                                 "set -eu; {} {}",
                                 remote::CARGO_PATH,
@@ -125,7 +129,7 @@ fn run_remote_checks(
                     })
                 })
                 .collect();
-            for ((host, _), worker) in chunk.iter().zip(workers) {
+            for (((host, _), _), worker) in chunk.iter().zip(workers) {
                 match worker.join().unwrap_or_else(|_| {
                     Err(anyhow::anyhow!("check worker panicked"))
                 }) {

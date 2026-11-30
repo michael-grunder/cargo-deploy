@@ -6,6 +6,7 @@ use crate::{plan::Destination, process, remote};
 
 pub fn copy_remote(
     host: &str,
+    identity: Option<&Path>,
     source: &Path,
     destination: &Path,
     verbose: bool,
@@ -18,7 +19,7 @@ pub fn copy_remote(
     let mut command = Command::new("scp");
     command
         .args(["-s", "-B"])
-        .args(remote::SSH_OPTIONS)
+        .args(remote::options(identity)?)
         .arg("--")
         .arg(format!(
             "{host}:{}",
@@ -110,7 +111,11 @@ fn remote_install(
     let script = format!(
         "set -eu; dir={directory}; mkdir -p \"$dir\"; cd -P \"$dir\"; tmp=$(mktemp .cargo-deploy-XXXXXXXXXX); trap 'rm -f \"$tmp\"' EXIT; trap 'exit 1' HUP INT TERM; cat > \"$tmp\"; test \"$(wc -c < \"$tmp\" | tr -d ' ')\" = {expected}; chmod 755 \"$tmp\"; test ! -d {binary}; mv -f \"$tmp\" {binary}"
     );
-    let mut command = remote::command(&destination.host, &script);
+    let mut command = remote::command(
+        &destination.host,
+        destination.identity_file.as_deref(),
+        &script,
+    )?;
     process::show(&command, verbose);
     let output = command
         .stdin(file)

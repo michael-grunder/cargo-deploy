@@ -7,6 +7,8 @@ locked = true
 [builders.linux-x86]
 host = "hydra"
 target = "x86_64-unknown-linux-gnu"
+# Optional local key path; omit to use hydra's existing SSH configuration.
+# identity-file = "~/.ssh/deploy_ed25519"
 
 [builders.linux-arm]
 host = "pi"
@@ -18,6 +20,7 @@ target = "aarch64-apple-darwin"
 
 [hosts.hydra]
 builder = "linux-x86"
+# identity-file = "~/.ssh/deploy_ed25519"
 
 [hosts.cthulhu]
 builder = "linux-x86"

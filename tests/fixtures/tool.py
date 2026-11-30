@@ -16,7 +16,31 @@ host = os.environ.get('MOCK_HOST', 'local')
 with open(os.environ['MOCK_LOG'], 'a') as log:
     log.write(json.dumps({'tool': name, 'args': args, 'host': host}) + '\n')
 
+def check_identity(arguments):
+    expected = os.environ.get('REQUIRE_IDENTITY')
+    if expected and ('-i' not in arguments or arguments[arguments.index('-i') + 1] != expected):
+        print('missing explicit identity', file=sys.stderr)
+        sys.exit(255)
+
+if name == 'uname':
+    print(os.environ.get('MOCK_OS', 'Linux') if args == ['-s'] else os.environ.get('MOCK_ARCH', 'x86_64'))
+    sys.exit(0)
+
+if name == 'rustc':
+    if host != 'local' and args == ['-vV']:
+        target = os.environ.get('MOCK_RUST_TARGET', 'x86_64-unknown-linux-gnu')
+        if target == 'none':
+            sys.exit(1)
+        print('rustc 1.100.0\nhost: ' + target)
+        sys.exit(0)
+    os.execv(os.environ['REAL_RUSTC'], [os.environ['REAL_RUSTC']] + args)
+
 if name == 'cargo':
+    if host != 'local' and args == ['--version']:
+        if os.environ.get('MOCK_NO_CARGO'):
+            sys.exit(1)
+        print('cargo 1.100.0')
+        sys.exit(0)
     if not args or args[0] not in ('build', 'zigbuild'):
         os.execv(os.environ['REAL_CARGO'], [os.environ['REAL_CARGO']] + args)
     if os.environ.get('MOCK_BARRIER'):
@@ -53,6 +77,7 @@ if name == 'cargo':
     sys.exit(0)
 
 if name == 'ssh':
+    check_identity(args)
     separator = args.index('--')
     host = args[separator+1]
     script = args[separator+2]
@@ -86,6 +111,7 @@ if name == 'rsync':
     if '--version' in args:
         print('rsync version 3.2.7 protocol version 31')
         sys.exit(0)
+    check_identity(shlex.split(args[args.index('-e') + 1]))
     # Keep real rsync's filters, deletion, symlink handling, and incremental copy.
     # Only replace transport with a local destination in the fake remote home.
     destination = args[-1].split(':', 1)[1]
@@ -104,6 +130,7 @@ if name == 'rsync':
     os.execvp('sh', ['sh', '-c', server + ' ' + shlex.join(forwarded + [destination])])
 
 if name == 'scp':
+    check_identity(args)
     if os.environ.get('FAIL_RETRIEVE'):
         print('controlled retrieval failure', file=sys.stderr)
         sys.exit(1)

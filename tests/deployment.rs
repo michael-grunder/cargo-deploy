@@ -41,7 +41,7 @@ impl Fixture {
         fs::write(project.join("src/main.rs"), "fn main() {}\n").unwrap();
         fs::write(&config, configuration).unwrap();
         fs::write(&log, "").unwrap();
-        for name in ["cargo", "ssh", "scp", "rsync"] {
+        for name in ["cargo", "ssh", "scp", "rsync", "uname", "rustc"] {
             let file = tools.join(name);
             fs::write(&file, include_str!("fixtures/tool.py")).unwrap();
             fs::set_permissions(file, fs::Permissions::from_mode(0o755))
@@ -69,6 +69,7 @@ impl Fixture {
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("CARGO", self.tools.join("cargo"))
             .env("REAL_CARGO", env!("CARGO"))
+            .env("REAL_RUSTC", executable("rustc"))
             .env("REAL_RSYNC", executable("rsync"))
             .env("MOCK_LOG", &self.log)
             .env("MOCK_REMOTES", &self.remotes)
@@ -595,4 +596,197 @@ fn real_compiler_failure_reports_readable_diagnostics_without_installation() {
     assert!(text.contains("mismatched types"), "{text}");
     assert!(!text.contains("\"reason\":\"compiler-message\""));
     assert!(!fixture.project.join("installed").exists());
+}
+
+#[test]
+fn add_alias_creates_config_without_a_project_and_uses_ssh_defaults() {
+    let fixture = Fixture::new("");
+    fs::remove_file(&fixture.config).unwrap();
+    let output = fixture
+        .command()
+        .current_dir(&fixture.root)
+        .args(["add", "builder1"])
+        .env("MOCK_ARCH", "aarch64")
+        .env("MOCK_RUST_TARGET", "aarch64-unknown-linux-musl")
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Linux aarch64"));
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    assert_eq!(
+        config["hosts"]["builder1"]["builder"].as_str(),
+        Some("builder1")
+    );
+    assert_eq!(
+        config["builders"]["builder1"]["target"].as_str(),
+        Some("aarch64-unknown-linux-musl")
+    );
+    assert!(config["hosts"]["builder1"].get("identity-file").is_none());
+    let calls = fixture.events("ssh");
+    assert_eq!(calls.len(), 1);
+    let args = calls[0]["args"].as_array().unwrap();
+    assert!(args.contains(&Value::String("builder1".into())));
+    assert!(!args.contains(&Value::String("-i".into())));
+    assert!(
+        fixture
+            .events("cargo")
+            .iter()
+            .all(|event| event["args"][0] == "--version")
+    );
+}
+
+#[test]
+fn add_explicit_identity_survives_every_deployment_phase_and_check() {
+    let fixture = Fixture::new("");
+    let identity = fixture.root.join("identity ' space $;key");
+    fs::write(&identity, "test-only key placeholder").unwrap();
+    let output = fixture
+        .command()
+        .args([
+            "add",
+            "alice@builder1",
+            "--name",
+            "staging",
+            "--identity-file",
+        ])
+        .arg(&identity)
+        .env("REQUIRE_IDENTITY", &identity)
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    for section in ["hosts", "builders"] {
+        assert_eq!(
+            config[section]["staging"]["identity-file"].as_str(),
+            identity.to_str()
+        );
+    }
+    assert_ok(
+        &fixture
+            .command()
+            .args(["--host", "staging"])
+            .env("REQUIRE_IDENTITY", &identity)
+            .output()
+            .unwrap(),
+    );
+    assert_ok(
+        &fixture
+            .command()
+            .args(["--check", "--host", "staging"])
+            .env("REQUIRE_IDENTITY", &identity)
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        fixture
+            .remotes
+            .join("alice@builder1/.local/bin/app")
+            .exists()
+    );
+    assert_eq!(fixture.events("scp").len(), 1);
+}
+
+#[test]
+fn add_to_existing_builder_preserves_comments_and_does_not_infer_compatibility()
+{
+    let original = format!("# keep my configuration comments\n{REMOTE}");
+    let fixture = Fixture::new(&original);
+    let output = fixture
+        .command()
+        .args(["add", "m4", "--builder", "one"])
+        .env("MOCK_OS", "Darwin")
+        .env("MOCK_ARCH", "arm64")
+        .env("MOCK_RUST_TARGET", "none")
+        .env("MOCK_NO_CARGO", "1")
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let text = fs::read_to_string(&fixture.config).unwrap();
+    assert!(text.contains("# keep my configuration comments"));
+    let config: toml::Value = toml::from_str(&text).unwrap();
+    assert_eq!(config["builders"].as_table().unwrap().len(), 1);
+    assert_eq!(config["hosts"]["m4"]["builder"].as_str(), Some("one"));
+    assert_eq!(config["groups"]["both"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn add_without_rust_keeps_target_native_and_reports_missing_prerequisites() {
+    let fixture = Fixture::new("");
+    let output = fixture
+        .command()
+        .args(["add", "pi5"])
+        .env("MOCK_RUST_TARGET", "none")
+        .env("MOCK_NO_CARGO", "1")
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("prerequisite missing")
+    );
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    assert!(config["builders"]["pi5"].get("target").is_none());
+}
+
+#[test]
+fn add_failures_never_replace_config_or_contact_hosts_for_invalid_input() {
+    let fixture = Fixture::new(REMOTE);
+    for arguments in [
+        vec!["add", "bad;host"],
+        vec!["add", "a"],
+        vec!["add", "host", "--builder", "missing"],
+        vec!["--dry-run", "add", "host"],
+    ] {
+        let output = fixture.output(&arguments);
+        assert!(!output.status.success());
+        assert_eq!(fs::read_to_string(&fixture.config).unwrap(), REMOTE);
+    }
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+    let output = fixture
+        .command()
+        .args(["add", "unreachable"])
+        .env("FAIL_SSH", "unreachable")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(fs::read_to_string(&fixture.config).unwrap(), REMOTE);
+    let output = fixture
+        .command()
+        .args(["add", "windows"])
+        .env("MOCK_OS", "Windows")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(fs::read_to_string(&fixture.config).unwrap(), REMOTE);
+    fs::write(&fixture.config, "[malformed").unwrap();
+    let count = fixture.events("ssh").len();
+    assert!(!fixture.output(&["add", "builder1"]).status.success());
+    assert_eq!(fixture.events("ssh").len(), count);
+    assert_eq!(fs::read_to_string(&fixture.config).unwrap(), "[malformed");
+}
+
+#[test]
+fn add_respects_config_after_subcommand_and_failed_connect_creates_nothing() {
+    let fixture = Fixture::new("");
+    let new_config = fixture.root.join("new configuration/config.toml");
+    let output = fixture
+        .command()
+        .args(["add", "unreachable", "--config"])
+        .arg(&new_config)
+        .env("FAIL_SSH", "unreachable")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!new_config.parent().unwrap().exists());
+    let output = fixture
+        .command()
+        .args(["add", "builder1", "--config"])
+        .arg(&new_config)
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    assert!(new_config.exists());
 }

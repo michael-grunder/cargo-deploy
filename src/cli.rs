@@ -1,12 +1,17 @@
 use std::{ffi::OsString, path::PathBuf};
 
-use clap::Parser;
+use clap::{
+    Args, CommandFactory, FromArgMatches, Parser, Subcommand,
+    parser::ValueSource,
+};
 
 // Independent CLI switches directly mirror the specified Cargo interface.
 #[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Parser)]
 #[command(version, about, name = "cargo deploy")]
 pub struct Cli {
+    #[command(subcommand)]
+    pub action: Option<Action>,
     /// Select a destination (repeatable).
     #[arg(long, value_name = "NAME")]
     pub host: Vec<String>,
@@ -36,7 +41,7 @@ pub struct Cli {
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
     /// Override the global configuration file.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", global = true)]
     pub config: Option<PathBuf>,
     /// Print the plan without building or connecting to hosts.
     #[arg(long, conflicts_with_all = ["check", "list_hosts", "list_builders"])]
@@ -49,8 +54,52 @@ pub struct Cli {
     #[arg(long)]
     pub check: bool,
     /// Print commands and stream compiler diagnostics.
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     pub verbose: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Action {
+    /// Check an SSH host and add it as a deployment destination.
+    Add(Add),
+}
+
+#[derive(Debug, Args)]
+pub struct Add {
+    /// SSH alias or user@host; existing SSH configuration is used.
+    #[arg(value_name = "SSH-HOST")]
+    pub ssh_host: String,
+    /// Configuration name (defaults to SSH-HOST).
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Local SSH identity file; otherwise let SSH choose identities.
+    #[arg(short = 'i', long, value_name = "PATH")]
+    pub identity_file: Option<PathBuf>,
+    /// Use an existing builder instead of creating a native builder.
+    #[arg(long, value_name = "NAME")]
+    pub builder: Option<String>,
+}
+
+pub fn parse() -> Cli {
+    let mut command = Cli::command();
+    let matches = command
+        .clone()
+        .get_matches_from(normalize(std::env::args_os()));
+    // Only shared options apply to management commands; never ignore deploy flags.
+    if matches.subcommand_name().is_some() {
+        let conflict = command
+            .get_arguments()
+            .find(|argument| {
+                !argument.is_global_set()
+                    && matches.value_source(argument.get_id().as_str())
+                        == Some(ValueSource::CommandLine)
+            })
+            .map(|argument| argument.get_id().clone());
+        if let Some(id) = conflict {
+            command.error(clap::error::ErrorKind::ArgumentConflict, format!("deployment option {id:?} cannot be used with a subcommand")).exit();
+        }
+    }
+    Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
 }
 
 pub fn normalize(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {

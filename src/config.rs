@@ -44,6 +44,7 @@ impl Default for Defaults {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Builder {
     pub host: String,
+    pub identity_file: Option<PathBuf>,
     pub target: Option<String>,
     pub build_dir: Option<PathBuf>,
     pub command: Option<Vec<String>>,
@@ -54,6 +55,7 @@ pub struct Builder {
 pub struct HostConfig {
     pub builder: String,
     pub host: Option<String>,
+    pub identity_file: Option<PathBuf>,
     pub install_dir: Option<PathBuf>,
 }
 
@@ -128,6 +130,17 @@ fn validate_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn validate_identity(identity: Option<&Path>, host: &str) -> Result<()> {
+    if let Some(path) = identity {
+        validate_path(path).context("invalid identity-file")?;
+        ensure!(
+            host != "local",
+            "identity-file cannot be used with host = local"
+        );
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let input = fs::read_to_string(path).with_context(|| {
@@ -150,6 +163,8 @@ impl Config {
             validate_word(name, "builder name")?;
             validate_host(&builder.host)
                 .with_context(|| format!("builder {name}"))?;
+            validate_identity(builder.identity_file.as_deref(), &builder.host)
+                .with_context(|| format!("builder {name}"))?;
             if let Some(path) = &builder.build_dir {
                 validate_path(path)?;
             }
@@ -171,6 +186,11 @@ impl Config {
             validate_word(name, "host name")?;
             validate_host(host.host.as_deref().unwrap_or(name))
                 .with_context(|| format!("host {name}"))?;
+            validate_identity(
+                host.identity_file.as_deref(),
+                host.host.as_deref().unwrap_or(name),
+            )
+            .with_context(|| format!("host {name}"))?;
             ensure!(
                 self.builders.contains_key(&host.builder),
                 "host {name}: unknown builder {:?}",

@@ -1,5 +1,6 @@
 #![warn(clippy::all, clippy::nursery, clippy::pedantic)]
 
+mod add;
 mod artifact;
 mod check;
 mod cli;
@@ -13,14 +14,16 @@ mod remote;
 mod source;
 
 use anyhow::Result;
-use clap::Parser;
 
 fn run() -> Result<()> {
-    let cli = cli::Cli::parse_from(cli::normalize(std::env::args_os()));
+    let cli = cli::parse();
     let path = match &cli.config {
         Some(path) => path.clone(),
         None => config::default_path()?,
     };
+    if let Some(cli::Action::Add(options)) = &cli.action {
+        return add::run(options, &path, cli.verbose);
+    }
     let config = config::Config::read(&path)?;
     let selected = config.select(&cli.host, &cli.group)?;
     if cli.list_hosts {

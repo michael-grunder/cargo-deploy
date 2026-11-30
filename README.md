@@ -35,10 +35,64 @@ credentials are needed.
 
 ## Configuration
 
-Create `$XDG_CONFIG_HOME/cargo-deploy/config.toml`, or
+Register a machine using its existing SSH shortcut:
+
+```sh
+cargo deploy add hydra
+cargo deploy add m4
+cargo deploy add pi5
+```
+
+`add` checks SSH connectivity, detects the remote OS and architecture, and
+creates a destination with its own native builder. It reads the Rust host
+triple from `rustc -vV` when available; it does not guess a Linux ABI from
+`uname`. If Rust or Cargo is unavailable, registration still succeeds with
+a prerequisite message. Without a detected Rust triple, the builder's
+`target` is omitted, leaving Cargo to use its native default.
+
+SSH resolves the shortcut's hostname, user, identity files, ports, and proxy
+settings from your existing SSH configuration, including `Include` and
+`Match` rules. The shortcut is saved as-is, so later SSH configuration changes
+continue to apply. `add` neither edits `~/.ssh/config` nor copies private keys.
+
+For an explicit connection or an existing shared builder:
+
+```sh
+cargo deploy add mike@192.168.1.50 --name arm-server \
+  --identity-file ~/.ssh/deploy_ed25519
+cargo deploy add cthulhu --builder hydra
+cargo deploy --check
+```
+
+| Add option | Meaning |
+| --- | --- |
+| `SSH-HOST` | SSH alias or `user@host`; required. |
+| `--name NAME` | Destination and new-builder name; defaults to `SSH-HOST`. |
+| `-i, --identity-file PATH` | Local identity file to pass to SSH and SCP. |
+| `--builder NAME` | Assign an existing builder instead of creating one. |
+| `--config PATH`, `-v, --verbose` | Shared options, accepted before or after `add`. |
+
+An explicit identity is saved as an absolute local path and used for every
+phase of subsequent deployments and checks. Normal SSH identity/agent rules
+still apply, as with `ssh -i`. Existing host or builder entries are never
+overwritten. Choose another `--name`, specify `--builder`, or edit the file.
+Matching detected architectures never automatically groups builders:
+`--builder` is an explicit compatibility decision by the user.
+
+Registration works outside a Rust project and creates the configuration
+directory if needed, after a successful connection and supported OS probe.
+It preserves comments and existing settings, atomically replaces the config,
+and uses a persistent `config.toml.lock` sidecar to serialize additions.
+Symlinked config files retain their symlink and the target file's permissions.
+Failed connections, unsupported operating systems, and malformed existing
+configuration leave the config unchanged. Use `--check` afterward to verify
+build and installation prerequisites; `add` does not install software.
+
+The global file is `$XDG_CONFIG_HOME/cargo-deploy/config.toml`, or
 `~/.config/cargo-deploy/config.toml` when `XDG_CONFIG_HOME` is unset or empty.
 This location is used on both Linux and macOS. Override it with
-`--config PATH`. Missing or malformed configuration is an error; V1 does not
+`--config PATH`. Outside `add`, missing configuration is an error. Malformed
+configuration is always an error. cargo-deploy does not
 read per-project deployment configuration.
 
 A complete five-destination example is also in
@@ -85,7 +139,8 @@ desktop = ["hydra", "cthulhu", "m4", "m1"]
 ```
 
 Each builder names an independent build configuration. Its `host` is
-required; `target`, `build-dir`, and `command` are optional. Omitting `target`
+required; `target`, `build-dir`, `command`, and `identity-file` are optional.
+Omitting `target`
 uses the builder's native target. `command` defaults to `["cargo", "build"]`
 and accepts an executable followed by arguments, without shell evaluation.
 
@@ -97,6 +152,13 @@ unknown references, empty commands and directories, and unsafe SSH host
 names are rejected throughout the configuration before any remote operation.
 SSH hosts may be aliases, DNS names, IPv4, or bracketed IPv6, optionally
 prefixed with `user@`; put ports and other connection options in SSH config.
+
+Both builders and destinations accept an optional `identity-file`, naming a
+file on the initiating machine. `~/` expands locally; manually configured
+relative identity paths are relative to the invoking directory. Prefer
+absolute paths or `~/` in hand-written configurations. Without this field,
+SSH selects identities from its configuration and agent. The field cannot
+be used with `host = "local"`.
 
 Leading `~` and `~/` expand against the relevant machine's home directory.
 `~otheruser` is unsupported. Relative remote directories are relative to the
@@ -300,7 +362,7 @@ Cargo installation bookkeeping is untouched.
   after Cargo releases its own cache lock.
 
 There is no support for Windows hosts, external path-dependency copying,
-registry/Git-URL installs, architecture discovery, automatic compatibility
+registry/Git-URL installs, automatic network discovery, automatic compatibility
 inference, remote provisioning, sudo, deployment history, version tracking,
 artifact deduplication, or distributed rollback.
 
@@ -315,6 +377,7 @@ cargo test --workspace --all-features
 
 Unit and CLI integration tests cover selection, planning, quoting, artifact
 filtering, caches, concurrent builders, failure isolation, atomic installs,
-stale locks, feature requirements, and dry runs. The CLI tests use real
+stale locks, feature requirements, registration, identity propagation, and
+dry runs. The CLI tests use real
 rsync for filesystem semantics behind a mock transport, and include a real
 local Cargo build. The behavioral specification is [spec/v1.txt](spec/v1.txt).
