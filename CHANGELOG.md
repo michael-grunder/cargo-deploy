@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `cargo deploy completions bash|zsh` generates startup scripts for
+  context-aware command, flag, path, destination, group, and builder
+  completion. Host registration uses the shell's SSH host completion;
+  configured names refresh without regenerating the script.
+
 - Batch registration with `cargo deploy add HOST...`, sharing builder and
   identity overrides across hosts and skipping repeated names.
 - `cargo deploy add-local [--root PATH]` to enable local Cargo installation

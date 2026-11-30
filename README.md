@@ -16,6 +16,7 @@ Git push, per-project deployment file, or privileged installation.
 - [Configuration](#configuration)
 - [Registering hosts](#registering-hosts)
 - [Usage](#usage)
+- [Shell completions](#shell-completions)
 - [Local and cross-compilation workflows](#local-and-cross-compilation-workflows)
 - [How deployment works](#how-deployment-works)
 - [Troubleshooting](#troubleshooting)
@@ -332,6 +333,7 @@ cargo deploy clean --dry-run
 cargo deploy clean --host m4
 cargo deploy --list-hosts --list-builders
 cargo deploy --verbose
+cargo deploy completions zsh
 cargo-deploy --help
 ```
 
@@ -417,6 +419,68 @@ only its destination.
 The final summary reports elapsed time, successful and failed builds, and
 successful, failed, and skipped destinations. The exit status is nonzero if
 anything failed.
+
+## Shell completions
+
+Generate and source completions for Bash or Zsh. Both `cargo deploy` and
+`cargo-deploy` are supported, including `cargo +toolchain deploy`.
+Keep `cargo-deploy` on your `PATH`; the script queries it when you press Tab.
+
+For **Bash**, add this after your bash-completion and Cargo completion setup
+in `~/.bashrc` (or the startup file sourced by your login shell):
+
+```bash
+source <(cargo deploy completions bash)
+```
+
+Load the `bash-completion` package for SSH aliases and complete handling of
+paths and `--option=value`. Basic command/option completion also works
+without it. macOS's Bash 3.2 is supported with a compatible bash-completion
+version.
+
+For **Zsh**, add this to `~/.zshrc`, after your completion framework or
+`compinit` and any Cargo completion setup:
+
+```zsh
+# Omit these two lines if your shell setup already runs compinit.
+autoload -Uz compinit
+compinit
+source <(cargo deploy completions zsh)
+```
+
+The scripts preserve an existing Cargo completion function for other Cargo
+commands and define `_cargo-deploy` for subcommand delegation. Source them
+last if another completion setup replaces the `cargo` handler. With no
+existing Cargo handler, they complete `deploy` at the Cargo command level.
+
+Completion includes:
+
+- Subcommands and their applicable flags, plus `bash`/`zsh` shell names.
+- Configured destinations for `--host`, groups for `--group`, and builders
+  for `add --builder`, including the opt-in `local` destination/builder.
+- SSH hosts for `add`, using the shell's SSH completion helper and its
+  configuration, including `user@host` prefixes.
+- Local paths for configuration, manifests, identity files, and install
+  roots.
+
+Configured names refresh on each Tab press and respect `--config PATH` or
+`--config=PATH` before the cursor. Completion never builds, deploys, or
+connects to an SSH host. Missing or malformed deployment configuration
+produces no configured-name suggestions; flags still complete, and normal
+commands still report configuration errors. Package, binary, feature, and
+profile values are currently entered manually.
+
+To save a script instead of generating it at every startup:
+
+```sh
+cargo deploy completions zsh > ~/.cargo-deploy.zsh
+# Add: source ~/.cargo-deploy.zsh to ~/.zshrc after completion setup.
+```
+
+Regenerate saved scripts after upgrading cargo-ssh-deploy. To try a local
+build before installing it, put `target/debug` on `PATH` and source
+`./target/debug/cargo-deploy completions bash` or `zsh` via process
+substitution as above.
 
 ## Local and cross-compilation workflows
 
@@ -730,6 +794,8 @@ transport, include real local Cargo builds and tracked installations, and
 verify terminal output in a pseudo-terminal. Lock tests cover killed
 coordinators, orphaned descendants, delayed commands, and safe cache reuse
 between initiators.
+Completion tests exercise Bash and Zsh, including real Tab insertion in a
+pseudo-terminal, when those shells are installed.
 
 The behavioral specification is
 [spec/v1.txt](https://github.com/michael-grunder/cargo-deploy/blob/main/spec/v1.txt).

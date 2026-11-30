@@ -5,6 +5,7 @@ mod artifact;
 mod check;
 mod clean;
 mod cli;
+mod completions;
 mod config;
 mod deploy;
 mod install;
@@ -22,6 +23,25 @@ use anyhow::Result;
 
 fn run() -> Result<()> {
     let cli = cli::parse();
+    match &cli.action {
+        Some(cli::Action::Completions { shell }) => {
+            return completions::script(*shell);
+        }
+        Some(cli::Action::Complete {
+            quoted,
+            index,
+            words,
+        }) => {
+            return completions::complete(*index, words, *quoted);
+        }
+        Some(
+            cli::Action::Add(_)
+            | cli::Action::AddLocal(_)
+            | cli::Action::List
+            | cli::Action::Clean(_),
+        )
+        | None => {}
+    }
     let path = match &cli.config {
         Some(path) => path.clone(),
         None => config::default_path()?,

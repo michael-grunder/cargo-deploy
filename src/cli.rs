@@ -60,6 +60,20 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Action {
+    /// Print a shell completion script to source at startup.
+    Completions {
+        #[arg(value_enum)]
+        shell: crate::completions::Shell,
+    },
+    /// Internal shell completion protocol; never performs deployment work.
+    #[command(hide = true)]
+    Complete {
+        #[arg(long)]
+        quoted: bool,
+        index: usize,
+        #[arg(last = true, allow_hyphen_values = true)]
+        words: Vec<OsString>,
+    },
     /// Check SSH hosts and add them with one shared set of options.
     Add(Add),
     /// Enable Cargo-managed installation on this machine.
