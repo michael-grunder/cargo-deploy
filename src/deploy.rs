@@ -317,20 +317,17 @@ fn sync(
     let filter = sources.filter_file(&project.root)?;
     // A completion marker distinguishes an ordinary failure from a lost SSH
     // session whose remote rsync process may still be modifying the source.
+    // Keep paths in our quoted script so older rsyncs need no -s support.
     let server = format!(
-        "set -eu; {} set +e; rsync \"$@\"; result=$?; : > {}; exit \"$result\"",
+        "set -eu; {} cd {}; set +e; rsync \"$@\"; result=$?; : > {}; exit \"$result\"",
         remote::CARGO_PATH,
+        remote::path(&directory.join("source"))?,
         remote::path(&directory.join("lock/sync-complete"))?
     );
     let mut command = Command::new("rsync");
     command
-        .args([
-            "-a",
-            "--delete",
-            "--delete-excluded",
-            "--protect-args",
-            "--safe-links",
-        ])
+        .env("RSYNC_PROTECT_ARGS", "0")
+        .args(["-a", "--delete", "--safe-links"])
         .arg("--filter")
         .arg(format!("merge {}", filter.path().display()))
         .arg("-e")
@@ -339,11 +336,7 @@ fn sync(
         .arg(format!("sh -c {} sh", remote::quote(&server)))
         .arg("--")
         .arg(project.root.join(""))
-        .arg(format!(
-            "{}:{}/source/",
-            job.builder.host,
-            directory.display()
-        ));
+        .arg(format!("{}:./", job.builder.host));
     process::output(&mut command, verbose)
         .with_context(|| format!("synchronize builder {}", job.name))?;
     Ok(())

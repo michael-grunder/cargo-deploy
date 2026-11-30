@@ -132,10 +132,33 @@ both = ["a", "b"]
 
 #[test]
 fn shares_build_syncs_worktree_preserves_cache_and_replaces_atomically() {
+    check_remote_sync(false);
+}
+
+#[test]
+fn legacy_rsync_syncs_safely_without_protected_args() {
+    check_remote_sync(true);
+}
+
+fn check_remote_sync(legacy: bool) {
     let fixture = Fixture::new(REMOTE);
+    let deploy = |arguments: &[&str]| {
+        let mut command = fixture.command();
+        if legacy {
+            command.env("MOCK_LEGACY_RSYNC", "1");
+        }
+        command
+            .args(arguments)
+            .env("RSYNC_PROTECT_ARGS", "1")
+            .output()
+            .unwrap()
+    };
+    assert_ok(&deploy(&["--check"]));
     fs::write(fixture.project.join("uncommitted.txt"), "current change")
         .unwrap();
     fs::write(fixture.project.join("deleted.txt"), "delete later").unwrap();
+    fs::write(fixture.project.join("later-ignored.txt"), "ignore later")
+        .unwrap();
     fs::create_dir(fixture.project.join("src/target")).unwrap();
     fs::write(
         fixture.project.join("src/target/mod.rs"),
@@ -148,7 +171,7 @@ fn shares_build_syncs_worktree_preserves_cache_and_replaces_atomically() {
     for name in ["bracket[.txt", "question?.txt", "star*.txt", "slash\\.txt"] {
         fs::write(fixture.project.join(name), name).unwrap();
     }
-    assert_ok(&fixture.output(&["--host", "a", "--group", "both"]));
+    assert_ok(&deploy(&["--host", "a", "--group", "both"]));
     let builds = fixture
         .events("cargo")
         .into_iter()
@@ -175,6 +198,7 @@ fn shares_build_syncs_worktree_preserves_cache_and_replaces_atomically() {
     let project = fs::read_dir(cache).unwrap().next().unwrap().unwrap().path();
     let source = project.join("source");
     assert!(source.join("uncommitted.txt").exists());
+    assert!(source.join("later-ignored.txt").exists());
     assert!(source.join("src/target/mod.rs").exists());
     assert!(!source.join("ignored.txt").exists());
     assert!(!source.join(".env").exists());
@@ -183,9 +207,17 @@ fn shares_build_syncs_worktree_preserves_cache_and_replaces_atomically() {
     }
     let old = fs::File::open(fixture.installed("dest1", "app")).unwrap();
     fs::remove_file(fixture.project.join("deleted.txt")).unwrap();
+    fs::write(
+        fixture.project.join(".gitignore"),
+        "ignored.txt\nlater-ignored.txt\n",
+    )
+    .unwrap();
+    fs::write(source.join(".env"), "stale excluded file").unwrap();
     fs::write(project.join("target/keep-this"), "cached").unwrap();
-    assert_ok(&fixture.output(&["--features", "extra"]));
+    assert_ok(&deploy(&["--features", "extra"]));
     assert!(!source.join("deleted.txt").exists());
+    assert!(!source.join("later-ignored.txt").exists());
+    assert!(!source.join(".env").exists());
     assert!(project.join("target/keep-this").exists());
     assert!(!project.join("lock").exists());
     assert_eq!(std::io::read_to_string(old).unwrap(), "built on builder1\n");

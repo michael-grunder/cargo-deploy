@@ -14,11 +14,12 @@ cargo install --path .
 
 Use current stable Rust (edition 2024). Linux and macOS are supported.
 The initiating machine needs Cargo for project discovery. For remote builds,
-it also needs rsync 3 or newer and OpenSSH `ssh` and `scp` with SFTP support
+it also needs rsync and OpenSSH `ssh` and `scp` with SFTP support
 (OpenSSH 9 or newer recommended). Remote builders need:
 
 - A working Rust toolchain, the selected targets, linkers, and system libraries.
-- rsync 3 or newer, available in the noninteractive SSH environment.
+- rsync, available in the noninteractive SSH environment. Apple's bundled
+  rsync 2.6.9 and openrsync are supported, as well as rsync 3+.
 - SSH access with SFTP enabled for retrieving artifacts.
 
 Deployment destinations need SSH and standard Unix utilities: `sh`, `cat`,
@@ -353,7 +354,7 @@ Cargo installation bookkeeping is untouched.
   `${CARGO_HOME:-$HOME/.cargo}/bin`, `~/.local/bin`, `/opt/homebrew/bin`, and
   `/usr/local/bin` to PATH. Interactive shell startup files are not sourced.
   Set up noninteractive PATH or give `command` an absolute executable path.
-  Upgrade the older rsync bundled with some macOS versions to rsync 3+.
+  The bundled macOS rsync is sufficient; `--protect-args` is not required.
 - **Missing target or linker:** `--check` tests explicitly configured targets
   for an installed `libcore`. Install the target and toolchain prerequisites
   yourself; custom build tools may have additional requirements.

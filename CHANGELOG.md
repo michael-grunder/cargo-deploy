@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Source synchronization and environment checks support macOS's bundled
+  rsync 2.6.9 and openrsync without requiring `--protect-args`, while keeping
+  remote paths safely quoted and deletion confined to the source directory.
+- Avoid openrsync transfer stalls with `--delete-excluded`; sender-only
+  source filters preserve removal of deleted and newly excluded files.
+
 ### Added
 
 - `cargo deploy list` displays configured destinations, builders, Rust targets,

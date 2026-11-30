@@ -78,7 +78,7 @@ pub fn run(
             let scripts = checks
                 .entry((builder.host.clone(), builder.identity_file.clone()))
                 .or_default();
-            scripts.push(format!("command -v cargo >/dev/null; command -v {} >/dev/null; command -v rsync >/dev/null; rsync --protect-args --version", remote::quote(program)));
+            scripts.push(format!("command -v cargo >/dev/null; command -v {} >/dev/null; command -v rsync >/dev/null; rsync --version", remote::quote(program)));
             scripts.push(directory_check(
                 builder
                     .build_dir
@@ -96,10 +96,7 @@ pub fn run(
     if needs_transfer {
         available(OsStr::new("scp"))?;
         available(OsStr::new("rsync"))?;
-        process::output(
-            Command::new("rsync").args(["--protect-args", "--version"]),
-            verbose,
-        )?;
+        process::output(Command::new("rsync").arg("--version"), verbose)?;
     }
     run_remote_checks(checks, verbose)
 }

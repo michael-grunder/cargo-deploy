@@ -6,7 +6,6 @@ import re
 from pathlib import Path
 import shutil
 import select
-import shlex
 import subprocess
 import sys
 
@@ -78,9 +77,17 @@ if name == 'cargo':
 
 if name == 'ssh':
     check_identity(args)
-    separator = args.index('--')
-    host = args[separator+1]
-    script = args[separator+2]
+    if '--' in args:
+        separator = args.index('--')
+        host = args[separator+1]
+        script = args[separator+2]
+    else:
+        # rsync invokes SSH without -- and passes remote shell words separately.
+        index = 0
+        while args[index].startswith('-'):
+            index += 2 if args[index] in ('-i', '-l', '-p', '-o') else 1
+        host = args[index]
+        script = ' '.join(args[index+1:])
     if host == os.environ.get('FAIL_SSH'):
         print('controlled SSH failure', file=sys.stderr)
         sys.exit(255)
@@ -103,7 +110,16 @@ if name == 'ssh':
     os.execvp('sh', ['sh', '-c', script])
 
 if name == 'rsync':
-    if os.environ.get('MOCK_RSYNC_SERVER'):
+    if os.environ.get('MOCK_LEGACY_RSYNC'):
+        if any(arg in ('--protect-args', '--secluded-args') or
+               (arg.startswith('-') and not arg.startswith('--') and
+                's' in arg) for arg in args):
+            print('rsync: invalid option -- s', file=sys.stderr)
+            sys.exit(1)
+    if '--server' in args:
+        if os.environ.get('MOCK_LEGACY_RSYNC') and '--delete-excluded' in args:
+            print('controlled openrsync delete-excluded failure', file=sys.stderr)
+            sys.exit(1)
         if os.environ.get('FAIL_SYNC'):
             print('controlled rsync failure', file=sys.stderr)
             sys.exit(23)
@@ -111,23 +127,10 @@ if name == 'rsync':
     if '--version' in args:
         print('rsync version 3.2.7 protocol version 31')
         sys.exit(0)
-    check_identity(shlex.split(args[args.index('-e') + 1]))
-    # Keep real rsync's filters, deletion, symlink handling, and incremental copy.
-    # Only replace transport with a local destination in the fake remote home.
-    destination = args[-1].split(':', 1)[1]
-    forwarded = []
-    index = 0
-    while index < len(args) - 1:
-        if args[index] in ('-e', '--rsync-path'):
-            index += 2
-        elif args[index] == '--protect-args':
-            index += 1
-        else:
-            forwarded.append(args[index])
-            index += 1
-    server = args[args.index('--rsync-path') + 1]
-    os.environ['MOCK_RSYNC_SERVER'] = '1'
-    os.execvp('sh', ['sh', '-c', server + ' ' + shlex.join(forwarded + [destination])])
+    # Exercise the real protocol and remote command quoting through mock SSH.
+    if os.environ.get('MOCK_LEGACY_RSYNC'):
+        args.insert(0, '--protocol=29')
+    os.execv(os.environ['REAL_RSYNC'], [os.environ['REAL_RSYNC']] + args)
 
 if name == 'scp':
     check_identity(args)

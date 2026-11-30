@@ -120,9 +120,11 @@ impl Sources {
                 "newline in source filename: {relative:?}"
             );
             let suffix = if path.is_dir() { "/" } else { "" };
-            writeln!(file, "+ /{}{suffix}", escape_pattern(relative))?;
+            writeln!(file, "S /{}{suffix}", escape_pattern(relative))?;
         }
-        writeln!(file, "- *")?;
+        // Sender-only rules permit deletion without openrsync's buggy
+        // --delete-excluded protocol handling.
+        writeln!(file, "H *")?;
         file.flush()?;
         Ok(file)
     }
