@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Host registration reports SSH connection failures as nonfatal skips and
   continues with the remaining hosts, even when no host is reachable.
+- When `install-dir` is omitted, prefer an existing `~/.cargo/bin` on each
+  destination, falling back to `~/.local/bin`. Explicit host and global
+  paths still take precedence; listing and dry runs show automatic selection.
 
 ### Fixed
 

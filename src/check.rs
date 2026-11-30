@@ -11,7 +11,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use crate::{
-    config::{self, Config},
+    config::Config,
+    install,
     output::{self, Status, status},
     process,
     remote::{self, Location, Remote},
@@ -34,7 +35,9 @@ pub fn run(
         let destination = &config.hosts[name];
         let directory = destination.install_dir(&config.defaults);
         match destination.location(name) {
-            Location::Local => accessible(&config::local_path(directory)?)?,
+            Location::Local => {
+                accessible(&install::local_directory(directory)?)?;
+            }
             Location::Remote(remote) => checks
                 .entry(remote)
                 .or_default()
@@ -61,9 +64,9 @@ pub fn run(
                 needs_transfer = true;
                 let scripts = checks.entry(remote).or_default();
                 scripts.push(format!("command -v cargo >/dev/null; command -v {} >/dev/null; command -v rsync >/dev/null; perl -MFcntl=:flock -e 1; rsync --version", remote::quote(program)));
-                scripts.push(directory_check(
+                scripts.push(directory_check(Some(
                     builder.build_dir(&config.defaults),
-                )?);
+                ))?);
                 if let Some(target) = &builder.target {
                     scripts.push(format!("lib=$(rustc --print target-libdir --target {}); found=false; for file in \"$lib\"/libcore-*.rlib; do if test -f \"$file\"; then found=true; fi; done; if test \"$found\" != true; then echo {} >&2; exit 1; fi", remote::quote(target), remote::quote(&format!("Rust target {target} is not installed"))));
                 }
@@ -216,9 +219,9 @@ fn accessible(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn directory_check(directory: &Path) -> Result<String> {
+fn directory_check(directory: Option<&Path>) -> Result<String> {
     Ok(format!(
-        "dir={}; while test ! -e \"$dir\"; do dir=$(dirname \"$dir\"); done; test -d \"$dir\"; test -w \"$dir\"; test -x \"$dir\"",
-        remote::path(directory)?
+        "{}; while test ! -e \"$dir\"; do dir=$(dirname \"$dir\"); done; test -d \"$dir\"; test -w \"$dir\"; test -x \"$dir\"",
+        install::directory_script(directory)?
     ))
 }

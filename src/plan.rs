@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use crate::{
     cli::Cli,
     config::{self, Config},
-    output,
+    install, output,
     project::{Project, project_id},
     remote::{self, Location},
 };
@@ -19,7 +19,8 @@ pub struct Destination {
     pub location: Location,
     /// Already expanded for local destinations; remote destinations keep `~`
     /// for expansion by the remote shell.
-    pub directory: PathBuf,
+    /// None selects the destination's existing Cargo bin directory or fallback.
+    pub directory: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,8 +83,8 @@ impl Plan {
             let location = host.location(name);
             let directory = host.install_dir(&config.defaults);
             let directory = match location {
-                Location::Local => config::local_path(directory)?,
-                Location::Remote(_) => directory.to_path_buf(),
+                Location::Local => Some(install::local_directory(directory)?),
+                Location::Remote(_) => directory.map(Path::to_path_buf),
             };
             job.destinations.push(Destination {
                 name: name.clone(),
@@ -113,7 +114,7 @@ impl Plan {
                 root.to_str().context("local root must be UTF-8")?.into(),
             ];
             job.command.extend(cargo_arguments(config, project, cli)?);
-            job.destinations[0].directory = root.join("bin");
+            job.destinations[0].directory = Some(root.join("bin"));
         }
         Ok(Self {
             jobs: jobs.into_values().collect(),
@@ -167,7 +168,13 @@ impl Plan {
                         "  Install {} ({}): {}",
                         destination.name,
                         destination.location,
-                        destination.directory.join(bin).display()
+                        destination.directory.as_ref().map_or_else(
+                            || format!(
+                                "{} / {bin}",
+                                install::directory_label(None)
+                            ),
+                            |path| path.join(bin).display().to_string(),
+                        )
                     );
                 }
             }

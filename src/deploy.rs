@@ -218,7 +218,7 @@ fn install_local_package(
     progress: &JobProgress,
 ) -> Summary {
     let start = Instant::now();
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<PathBuf> {
         progress.locking_local();
         let _lock = lock_local(&project.target_dir)?;
         progress.building();
@@ -244,21 +244,25 @@ fn install_local_package(
             },
             |line| progress.cargo_stderr(line),
         )
-        .context("local cargo install")
+        .context("local cargo install")?;
+        job.destinations[0]
+            .directory
+            .clone()
+            .context("missing local installation directory")
     })();
-    if let Err(error) = result {
-        progress.build_failed(&error);
-        return Summary::build_failed(job);
-    }
+    let directory = match result {
+        Ok(directory) => directory,
+        Err(error) => {
+            progress.build_failed(&error);
+            return Summary::build_failed(job);
+        }
+    };
     progress.built(start.elapsed(), 1);
     let destination = &job.destinations[0];
     for binary in &project.bins {
-        progress.installed_binary(
-            &destination.name,
-            &destination.directory.join(binary),
-        );
+        progress.installed_binary(&destination.name, &directory.join(binary));
     }
-    progress.deployed(0, &destination.directory, &project.bins);
+    progress.deployed(0, &directory, &project.bins);
     Summary {
         builds_ok: 1,
         installed: 1,
@@ -297,15 +301,16 @@ fn install_all(
     progress: &JobProgress,
 ) -> Result<()> {
     let total = artifacts.len();
+    let directory = install::resolve_directory(destination, verbose)?;
     let mut binaries = Vec::with_capacity(total);
     for (index, (binary, source)) in artifacts.iter().enumerate() {
-        let installed_path = destination.directory.join(binary);
+        let installed_path = directory.join(binary);
         progress.installing(dest_index, &installed_path, index + 1, total);
-        install::install(destination, binary, source, verbose)?;
+        install::install(destination, &directory, binary, source, verbose)?;
         progress.installed_binary(&destination.name, &installed_path);
         binaries.push(binary.clone());
     }
-    progress.deployed(dest_index, &destination.directory, &binaries);
+    progress.deployed(dest_index, &directory, &binaries);
     Ok(())
 }
 

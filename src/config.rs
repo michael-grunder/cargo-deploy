@@ -44,7 +44,7 @@ impl Default for LocalInstall {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Defaults {
-    pub install_dir: PathBuf,
+    pub install_dir: Option<PathBuf>,
     pub build_dir: PathBuf,
     pub profile: String,
     pub locked: bool,
@@ -53,7 +53,7 @@ pub struct Defaults {
 impl Default for Defaults {
     fn default() -> Self {
         Self {
-            install_dir: "~/.local/bin".into(),
+            install_dir: None,
             build_dir: "~/.cache/cargo-ssh-deploy".into(),
             profile: "release".into(),
             locked: true,
@@ -107,8 +107,13 @@ impl HostConfig {
         Location::new(self.address(name), self.identity_file.as_deref())
     }
 
-    pub fn install_dir<'a>(&'a self, defaults: &'a Defaults) -> &'a Path {
-        self.install_dir.as_deref().unwrap_or(&defaults.install_dir)
+    pub fn install_dir<'a>(
+        &'a self,
+        defaults: &'a Defaults,
+    ) -> Option<&'a Path> {
+        self.install_dir
+            .as_deref()
+            .or(defaults.install_dir.as_deref())
     }
 }
 
@@ -253,7 +258,9 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         validate_path(&self.local.root).context("local: root")?;
-        validate_path(&self.defaults.install_dir)?;
+        if let Some(path) = &self.defaults.install_dir {
+            validate_path(path)?;
+        }
         validate_path(&self.defaults.build_dir)?;
         validate_word(&self.defaults.profile, "profile")?;
         for (name, builder) in &self.builders {
@@ -353,7 +360,7 @@ mod tests {
             Path::new("~/.cache/cargo-ssh-deploy")
         );
         assert_eq!(config.defaults.profile, "release");
-        assert_eq!(config.defaults.install_dir, Path::new("~/.local/bin"));
+        assert!(config.defaults.install_dir.is_none());
         assert_eq!(
             config.select(&["a".into()], &["g".into()]).unwrap().len(),
             2
@@ -377,7 +384,7 @@ mod tests {
         assert_eq!(config.builders["local"].location(), Location::Local);
         assert_eq!(
             config.hosts["local"].install_dir(&config.defaults),
-            Path::new("~/apps/bin")
+            Some(Path::new("~/apps/bin"))
         );
         assert_eq!(
             config.select(&[], &[]).unwrap(),

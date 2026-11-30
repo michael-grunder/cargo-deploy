@@ -119,7 +119,8 @@ install on the initiating machine too):
 
 ```toml
 [defaults]
-install-dir = "~/.local/bin"
+# Omit to prefer existing ~/.cargo/bin, falling back to ~/.local/bin.
+# install-dir = "~/.cargo/bin"
 build-dir = "~/.cache/cargo-ssh-deploy"
 profile = "release"
 locked = true
@@ -189,10 +190,23 @@ cannot use this implicit builder. Groups can include `local`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `install-dir` | `"~/.local/bin"` | Destination directory for binaries. |
+| `install-dir` | automatic | Existing `~/.cargo/bin`, otherwise `~/.local/bin`. |
 | `build-dir` | `"~/.cache/cargo-ssh-deploy"` | Persistent cache directory on remote builders. |
 | `profile` | `"release"` | Cargo build profile. |
 | `locked` | `true` | Pass `--locked` to Cargo. |
+
+When `install-dir` is omitted at both levels, each destination uses
+`~/.cargo/bin` if it is a directory; otherwise it uses `~/.local/bin`,
+creating it if needed. Explicit host settings override global defaults and
+bypass detection, even if the configured directory does not exist yet.
+An installation failure in the selected directory is reported without
+retrying another directory.
+
+`list` and remote dry runs show this automatic choice without contacting
+hosts. Deployment resolves it on the destination and reports the selected
+path. This selection uses `~/.cargo/bin`; custom Cargo roots require an
+explicit `install-dir`. The opt-in `[local]` Cargo installation continues
+to use `local.root` and does not apply this fallback.
 
 `[builders.NAME]`:
 
@@ -475,7 +489,8 @@ host = "local"
 [hosts.here]
 host = "local"
 builder = "native"
-install-dir = "~/.local/bin"
+# Omit to prefer existing ~/.cargo/bin, falling back to ~/.local/bin.
+# install-dir = "~/.cargo/bin"
 ```
 
 For cross-compilation, configure an already provisioned builder:

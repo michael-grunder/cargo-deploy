@@ -4,7 +4,8 @@
 # root = "~/.cargo" # Cargo-managed binaries go in this root's bin/ directory.
 
 [defaults]
-install-dir = "~/.local/bin"
+# Omit to prefer existing ~/.cargo/bin, falling back to ~/.local/bin.
+# install-dir = "~/.cargo/bin"
 build-dir = "~/.cache/cargo-ssh-deploy"
 profile = "release"
 locked = true

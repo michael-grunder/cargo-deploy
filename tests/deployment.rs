@@ -226,6 +226,129 @@ host = "dest2"
 both = ["a", "b"]
 "#;
 
+#[test]
+fn automatic_remote_install_directories_are_selected_per_destination() {
+    let fixture = Fixture::new(
+        "[builders.one]\nhost='builder1'\n[hosts.a]\nbuilder='one'\n[hosts.b]\nbuilder='one'\n[hosts.c]\nbuilder='one'",
+    );
+    let cargo_home = fixture.remotes.join("a");
+    fs::create_dir_all(cargo_home.join(".cargo/bin")).unwrap();
+    // A broken fallback must not affect the preferred Cargo directory.
+    fs::write(cargo_home.join(".local"), "not a directory").unwrap();
+    let file_home = fixture.remotes.join("c");
+    fs::create_dir_all(file_home.join(".cargo")).unwrap();
+    fs::write(file_home.join(".cargo/bin"), "not a directory").unwrap();
+
+    for args in [vec!["list"], vec!["--dry-run"]] {
+        let output = fixture.output(&args);
+        assert_ok(&output);
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("auto (~/.cargo/bin if present, else ~/.local/bin)")
+        );
+    }
+    assert_eq!(fixture.events("ssh"), [] as [Value; 0]);
+    assert_ok(&fixture.output(&["--check"]));
+    assert!(!fixture.remotes.join("b/.local/bin").exists());
+    let output = fixture.output(&[]);
+    assert_ok(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for (host, directory) in [
+        ("a", ".cargo/bin"),
+        ("b", ".local/bin"),
+        ("c", ".local/bin"),
+    ] {
+        let installed = fixture.remotes.join(host).join(directory).join("app");
+        assert_eq!(
+            fs::read_to_string(&installed).unwrap(),
+            "built on builder1\n"
+        );
+        assert!(stdout.contains(installed.to_str().unwrap()));
+    }
+    assert!(!fixture.remotes.join("b/.cargo/bin").exists());
+    assert_eq!(
+        fs::read_to_string(file_home.join(".cargo/bin")).unwrap(),
+        "not a directory"
+    );
+
+    // Installation errors in the chosen directory never trigger a fallback.
+    fs::remove_file(cargo_home.join(".cargo/bin/app")).unwrap();
+    fs::create_dir(cargo_home.join(".cargo/bin/app")).unwrap();
+    let output = fixture.output(&["--host", "a"]);
+    assert!(!output.status.success());
+    assert_eq!(
+        fs::read_to_string(cargo_home.join(".local")).unwrap(),
+        "not a directory"
+    );
+}
+
+#[test]
+fn explicit_install_directories_override_automatic_selection() {
+    let fixture = Fixture::new(
+        "[defaults]\ninstall-dir='~/.local/bin'\n[builders.one]\nhost='builder1'\n[hosts.a]\nbuilder='one'\n[hosts.b]\nbuilder='one'\ninstall-dir='~/.cargo/bin'",
+    );
+    fs::create_dir_all(fixture.remotes.join("a/.cargo/bin")).unwrap();
+    assert_ok(&fixture.output(&["--check"]));
+    assert_ok(&fixture.output(&[]));
+    assert!(fixture.remotes.join("a/.local/bin/app").is_file());
+    assert!(!fixture.remotes.join("a/.cargo/bin/app").exists());
+    assert!(fixture.remotes.join("b/.cargo/bin/app").is_file());
+    assert!(!fixture.remotes.join("b/.local/bin").exists());
+}
+
+#[test]
+fn automatic_local_install_directories_use_the_local_home() {
+    for cargo_bin in ["directory", "missing", "file"] {
+        let fixture = Fixture::new(
+            "[builders.one]\nhost='local'\n[hosts.here]\nbuilder='one'\nhost='local'",
+        );
+        let home = fixture.root.join("isolated home");
+        fs::create_dir_all(home.join(".cargo")).unwrap();
+        let selected = if cargo_bin == "directory" {
+            fs::create_dir(home.join(".cargo/bin")).unwrap();
+            fs::write(home.join(".local"), "not a directory").unwrap();
+            ".cargo/bin"
+        } else {
+            if cargo_bin == "file" {
+                fs::write(home.join(".cargo/bin"), "not a directory").unwrap();
+            }
+            ".local/bin"
+        };
+        let original_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        for args in [vec!["--dry-run"], vec!["--check"], vec![]] {
+            let output = fixture
+                .command()
+                .args(&args)
+                .env("HOME", &home)
+                .env(
+                    "CARGO_HOME",
+                    std::env::var_os("CARGO_HOME").unwrap_or_else(|| {
+                        original_home.join(".cargo").into_os_string()
+                    }),
+                )
+                .env(
+                    "RUSTUP_HOME",
+                    std::env::var_os("RUSTUP_HOME").unwrap_or_else(|| {
+                        original_home.join(".rustup").into_os_string()
+                    }),
+                )
+                .output()
+                .unwrap();
+            assert_ok(&output);
+            if args.is_empty() {
+                assert_eq!(
+                    fs::read_to_string(home.join(selected).join("app"))
+                        .unwrap(),
+                    "built on local\n"
+                );
+            } else {
+                assert!(!home.join(selected).join("app").exists());
+            }
+        }
+        assert_eq!(fixture.events("ssh"), [] as [Value; 0]);
+    }
+}
+
 fn remote_workspace(fixture: &Fixture, host: &str) -> PathBuf {
     fs::read_dir(fixture.remotes.join(host).join("cache space ' $;meta"))
         .unwrap()

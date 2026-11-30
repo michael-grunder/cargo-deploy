@@ -1,31 +1,91 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
 
 use crate::{
+    config,
     plan::Destination,
     process,
     remote::{self, Location, Remote},
 };
 
+/// Select on the destination, including machines without a Rust installation.
+const AUTO_DIRECTORY: &str = "if test -d \"$HOME/.cargo/bin\"; then dir=\"$HOME/.cargo/bin\"; else dir=\"$HOME/.local/bin\"; fi";
+
+pub fn directory_label(directory: Option<&Path>) -> String {
+    directory.map_or_else(
+        || "auto (~/.cargo/bin if present, else ~/.local/bin)".into(),
+        |path| path.display().to_string(),
+    )
+}
+
+pub fn local_directory(directory: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = directory {
+        return config::local_path(path);
+    }
+    let home = config::home()?;
+    let cargo = home.join(".cargo/bin");
+    Ok(if cargo.is_dir() {
+        cargo
+    } else {
+        home.join(".local/bin")
+    })
+}
+
+/// Assign the shell variable `dir`, preserving explicit configuration literally.
+pub fn directory_script(directory: Option<&Path>) -> Result<String> {
+    directory.map_or_else(
+        || Ok(AUTO_DIRECTORY.into()),
+        |path| Ok(format!("dir={}", remote::path(path)?)),
+    )
+}
+
+/// Resolve once per destination so every binary and progress message uses
+/// the same installation directory. Dry runs never call this remote probe.
+pub fn resolve_directory(
+    destination: &Destination,
+    verbose: bool,
+) -> Result<PathBuf> {
+    match &destination.location {
+        Location::Local => local_directory(destination.directory.as_deref()),
+        Location::Remote(remote) => {
+            if let Some(path) = &destination.directory {
+                return Ok(path.clone());
+            }
+            let result = remote.run(
+                &format!("set -eu; {AUTO_DIRECTORY}; printf '%s' \"$dir\""),
+                verbose,
+            )?;
+            let directory = PathBuf::from(result);
+            ensure!(
+                directory.is_absolute(),
+                "invalid installation directory from {}: {}",
+                destination.name,
+                directory.display()
+            );
+            Ok(directory)
+        }
+    }
+}
+
 /// Atomically replace `binary` in the destination's directory with the
 /// local file `source`.
 pub fn install(
     destination: &Destination,
+    directory: &Path,
     binary: &str,
     source: &Path,
     verbose: bool,
 ) -> Result<()> {
     match &destination.location {
-        Location::Local => local(&destination.directory, binary, source),
-        Location::Remote(remote) => remote_install(
-            remote,
-            &destination.directory,
-            binary,
-            source,
-            verbose,
-        )
-        .with_context(|| format!("install on {}", destination.name)),
+        Location::Local => local(directory, binary, source),
+        Location::Remote(remote) => {
+            remote_install(remote, directory, binary, source, verbose)
+                .with_context(|| format!("install on {}", destination.name))
+        }
     }
 }
 

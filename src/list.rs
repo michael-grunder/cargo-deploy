@@ -1,4 +1,4 @@
-use crate::{config::Config, output};
+use crate::{config::Config, install, output};
 
 /// `cargo deploy list`: a table of destinations and groups.
 pub fn run(config: &Config) {
@@ -19,7 +19,7 @@ pub fn run(config: &Config) {
                 host.address(name).to_owned(),
                 host.builder.clone(),
                 builder.target.as_deref().unwrap_or("native").into(),
-                host.install_dir(&config.defaults).display().to_string(),
+                install::directory_label(host.install_dir(&config.defaults)),
             ]
         })
         .collect();

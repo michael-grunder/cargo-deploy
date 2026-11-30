@@ -73,7 +73,8 @@ No project-specific configuration is required or supported in V1.
 Example configuration:
 
     [defaults]
-    install-dir = "~/.local/bin"
+    # Omit install-dir to prefer existing ~/.cargo/bin, else ~/.local/bin.
+    # install-dir = "~/.cargo/bin"
     build-dir = "~/.cache/cargo-ssh-deploy"
     profile = "release"
     locked = true
@@ -118,7 +119,9 @@ Optional global defaults.
 
     install-dir: string
         Default destination directory.
-        Default: ~/.local/bin
+        Default: ~/.cargo/bin when that directory exists on the
+        destination, otherwise ~/.local/bin (created if needed).
+        Explicit global or host settings bypass this detection.
 
     build-dir: string
         Persistent build directory on builders.
