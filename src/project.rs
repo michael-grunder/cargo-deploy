@@ -23,13 +23,7 @@ pub struct Project {
 
 impl Project {
     pub fn discover(cli: &Cli) -> Result<Self> {
-        let mut command = MetadataCommand::new();
-        command.cargo_path(process::cargo()).no_deps();
-        if let Some(path) = &cli.manifest_path {
-            command.manifest_path(path);
-        }
-        process::show(&command.cargo_command(), cli.verbose);
-        let metadata = command.exec().context("discover Cargo workspace")?;
+        let metadata = metadata(cli.manifest_path.as_deref(), cli.verbose)?;
         let manifest = locate_manifest(cli)?;
         let package =
             select_package(&metadata, &manifest, cli.package.as_deref())?
@@ -79,6 +73,16 @@ impl Project {
             id,
         })
     }
+}
+
+pub fn metadata(manifest: Option<&Path>, verbose: bool) -> Result<Metadata> {
+    let mut command = MetadataCommand::new();
+    command.cargo_path(process::cargo()).no_deps();
+    if let Some(path) = manifest {
+        command.manifest_path(path);
+    }
+    process::show(&command.cargo_command(), verbose);
+    command.exec().context("discover Cargo workspace")
 }
 
 fn locate_manifest(cli: &Cli) -> Result<PathBuf> {

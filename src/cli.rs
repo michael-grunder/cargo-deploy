@@ -64,6 +64,23 @@ pub enum Action {
     Add(Add),
     /// List configured deployment targets without connecting to hosts.
     List,
+    /// Remove build artifacts for the current workspace's selected builders.
+    Clean(Clean),
+}
+
+#[derive(Debug, Args)]
+pub struct Clean {
+    /// Select a destination's builder (repeatable; defaults to all destinations).
+    #[arg(long, value_name = "NAME")]
+    pub host: Vec<String>,
+    /// Select builders through a destination group (repeatable).
+    #[arg(long, value_name = "NAME")]
+    pub group: Vec<String>,
+    #[arg(long, value_name = "PATH")]
+    pub manifest_path: Option<PathBuf>,
+    /// Print cache paths without deleting files or connecting to hosts.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]

@@ -60,14 +60,8 @@ impl Plan {
                 if let Some(target) = &builder.target {
                     command.extend(["--target".into(), target.clone()]);
                 }
-                // Hashing the builder name keeps the directory shell-safe;
-                // the `project-` prefix preserves the existing cache layout.
                 let directory =
-                    builder.build_dir(&config.defaults).join(format!(
-                        "{}-{}",
-                        project.id,
-                        project_id(Path::new(&host.builder))
-                    ));
+                    builder_directory(config, &host.builder, &project.id);
                 Job {
                     name: host.builder.clone(),
                     location: builder.location(),
@@ -147,6 +141,13 @@ impl Plan {
             }
         }
     }
+}
+
+pub fn builder_directory(config: &Config, name: &str, id: &str) -> PathBuf {
+    // Keep deployment and cleanup on the same shell-safe cache layout.
+    config.builders[name]
+        .build_dir(&config.defaults)
+        .join(format!("{id}-{}", project_id(Path::new(name))))
 }
 
 fn build_arguments(

@@ -284,6 +284,8 @@ cargo deploy --manifest-path ../my-app/Cargo.toml --profile dev --unlocked
 cargo deploy --dry-run
 cargo deploy --check
 cargo deploy list
+cargo deploy clean --dry-run
+cargo deploy clean --host m4
 cargo deploy --list-hosts --list-builders
 cargo deploy --verbose
 cargo-deploy --help
@@ -425,6 +427,46 @@ workspace or renaming a builder starts a new cache. Repeated deployments
 reuse Cargo's incremental artifacts, its registry caches, and rsync's
 incremental transfers.
 
+### Cleaning build artifacts
+
+Build caches persist until explicitly cleaned; there is no automatic size
+limit or age-based eviction. Run cleanup from the workspace, or supply its
+manifest:
+
+```sh
+cargo deploy clean --dry-run
+cargo deploy clean
+cargo deploy clean --host m4
+cargo deploy clean --group linux
+cargo deploy clean --manifest-path ../my-app/Cargo.toml
+```
+
+With no selectors, cleanup covers the builders used by all configured
+destinations. `--host` and `--group` select destinations' builders, with
+shared builders cleaned once. Put these options after `clean`.
+`--config` and `--verbose` are also supported. `--dry-run` prints paths
+without deleting files or connecting to hosts; it does not measure sizes.
+
+Cleanup removes the entire selected workspace target cache, including all
+packages, profiles, and compilation targets. It preserves synchronized
+sources, installed executables, and Cargo's registry and Git caches. Local
+builders share the target directory reported by Cargo (including custom
+`CARGO_TARGET_DIR` settings); cleaning it also removes artifacts from your
+ordinary local builds. The target directory and deployment lock file
+remain locally. Remote source and workspace directories remain too.
+
+Cleanup uses the deployment locks: local cleanup waits for other local
+deployments, while a locked remote builder reports an error. Failures do
+not prevent cleanup of other selected builders, but the command exits
+unsuccessfully if any cleanup fails. A lost SSH session retains the remote
+lock when cleanup completion cannot be confirmed. Avoid running ordinary
+`cargo build` or `cargo clean` concurrently with this command; those commands
+do not honor the deployment lock.
+
+The next deployment rebuilds the removed artifacts. Cleanup covers only
+the current workspace path and configured builders; caches left by moved
+workspaces or renamed/removed builders still require manual cleanup.
+
 ### Source synchronization
 
 Source selection honors `.gitignore`, `.ignore`, and Git's ignore settings.
@@ -445,10 +487,11 @@ these rules is an error. Other build-script inputs cannot be inferred, so
 make sure they are eligible source files.
 
 Synchronization uses rsync with deletion, confined to `source/`. The sibling
-`target/` cache is never deleted. Only symlinks to included files inside the
-workspace are synchronized; directory symlinks and links outside it are
-rejected. Local path dependencies outside the workspace, including
-transitive ones and workspace patches, are rejected before any remote work.
+`target/` cache is preserved during deployment. Only symlinks to included
+files inside the workspace are synchronized; directory symlinks and links
+outside it are rejected. Local path dependencies outside the workspace,
+including transitive ones and workspace patches, are rejected before any
+remote work.
 
 Synchronization is not a filesystem snapshot: avoid editing sources during
 a deployment.
@@ -501,8 +544,8 @@ bookkeeping is not touched.
 - **Workspace locked:** find the builder directory in the error or the
   `--dry-run` plan. Verify that no cargo-ssh-deploy, Cargo, or rsync process is
   using it, then remove only `lock/sync-complete`, `lock/build-complete`,
-  and the empty `lock` directory. Never remove a lock just because it is
-  old.
+  `lock/clean-complete`, and the empty `lock` directory. Never remove a lock
+  just because it is old.
 - **Missing artifact:** custom build commands must emit Cargo JSON
   compiler-artifact messages with executable paths and the selected
   package's manifest path.

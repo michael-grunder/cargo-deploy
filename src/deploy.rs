@@ -316,8 +316,12 @@ fn build_remote(
     progress: &JobProgress,
 ) -> Result<Artifacts> {
     progress.connecting(&remote.host);
-    let mut lock =
-        RemoteLock::acquire(remote, &job.directory, verbose, progress.clone())?;
+    let mut lock = RemoteLock::acquire(
+        remote,
+        &job.directory,
+        verbose,
+        Some(progress.clone()),
+    )?;
     progress.syncing(&remote.host);
     sync(job, &mut lock, project, sources, verbose)?;
     progress.building();
@@ -405,7 +409,7 @@ fn snapshot(
         .collect()
 }
 
-fn lock_local(target: &Path) -> Result<File> {
+pub fn lock_local(target: &Path) -> Result<File> {
     fs::create_dir_all(target)
         .with_context(|| format!("create {}", target.display()))?;
     // Keep the lock shared with binaries installed under the former name.
@@ -418,6 +422,25 @@ fn lock_local(target: &Path) -> Result<File> {
     file.lock()
         .context("lock local build through artifact snapshot")?;
     Ok(file)
+}
+
+/// Clean only the target sibling while holding the deployment lock.
+pub fn clean_remote(
+    remote: &Remote,
+    directory: &Path,
+    verbose: bool,
+) -> Result<()> {
+    let mut lock = RemoteLock::acquire(remote, directory, verbose, None)?;
+    let script = format!(
+        "set -eu; cd {}; test ! -L target; set +e; rm -rf ./target; result=$?; : > {}; exit \"$result\"",
+        remote::path(&lock.directory)?,
+        remote::path(&lock.marker(Marker::Clean))?,
+    );
+    lock.pending = Some(Marker::Clean);
+    remote
+        .run(&script, verbose)
+        .context("remove remote build artifacts")?;
+    lock.release()
 }
 
 fn sync(
@@ -462,15 +485,17 @@ fn sync(
 enum Marker {
     Sync,
     Build,
+    Clean,
 }
 
 impl Marker {
-    const ALL: [Self; 2] = [Self::Sync, Self::Build];
+    const ALL: [Self; 3] = [Self::Sync, Self::Build, Self::Clean];
 
     const fn file_name(self) -> &'static str {
         match self {
             Self::Sync => "sync-complete",
             Self::Build => "build-complete",
+            Self::Clean => "clean-complete",
         }
     }
 }
@@ -487,7 +512,7 @@ struct RemoteLock {
     /// The most recently started remote operation, whose marker must exist
     /// before releasing; otherwise that operation may still be running.
     pending: Option<Marker>,
-    progress: JobProgress,
+    progress: Option<JobProgress>,
 }
 
 impl RemoteLock {
@@ -495,7 +520,7 @@ impl RemoteLock {
         remote: &Remote,
         directory: &Path,
         verbose: bool,
-        progress: JobProgress,
+        progress: Option<JobProgress>,
     ) -> Result<Self> {
         let directory = remote::path(directory)?;
         // Creating source/ and target/ is idempotent and safe before taking
@@ -554,11 +579,16 @@ impl Drop for RemoteLock {
         if self.held
             && let Err(error) = self.release()
         {
-            self.progress.warning(format!(
+            let message = format!(
                 "{error:#}; inspect lock at {}:{}",
                 self.remote.host,
                 self.directory.join("lock").display()
-            ));
+            );
+            if let Some(progress) = &self.progress {
+                progress.warning(message);
+            } else {
+                output::warning(&message);
+            }
         }
     }
 }

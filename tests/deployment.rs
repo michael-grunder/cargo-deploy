@@ -210,6 +210,218 @@ host = "dest2"
 both = ["a", "b"]
 "#;
 
+fn remote_workspace(fixture: &Fixture, host: &str) -> PathBuf {
+    fs::read_dir(fixture.remotes.join(host).join("cache space ' $;meta"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+}
+
+#[test]
+fn clean_selects_builders_and_preserves_sources_and_installed_binaries() {
+    let fixture = Fixture::new(&format!(
+        "{REMOTE}\n[builders.two]\nhost='builder2'\n[hosts.c]\nbuilder='two'\nhost='dest3'\n"
+    ));
+    assert_ok(&fixture.output(&[]));
+    let one = remote_workspace(&fixture, "builder1");
+    let two = remote_workspace(&fixture, "builder2");
+    let unrelated = one.parent().unwrap().join("other-workspace/target");
+    fs::create_dir_all(&unrelated).unwrap();
+    fs::write(unrelated.join("keep"), "unrelated cache").unwrap();
+    fs::create_dir_all(one.join("target/debug/deps")).unwrap();
+    fs::write(one.join("target/debug/deps/large"), "artifact").unwrap();
+    assert_ok(&fixture.output(&["clean", "--host", "a", "--group", "both"]));
+    assert!(!one.join("target").exists());
+    assert!(!one.join("lock").exists());
+    assert!(one.join("source/src/main.rs").exists());
+    assert!(two.join("target/cache-marker").exists());
+    assert!(unrelated.join("keep").exists());
+    for host in ["dest1", "dest2", "dest3"] {
+        assert!(fixture.installed(host, "app").exists());
+    }
+    let clean_commands = fixture
+        .events("ssh")
+        .into_iter()
+        .filter(|event| {
+            event["args"].as_array().unwrap().iter().any(|arg| {
+                arg.as_str()
+                    .is_some_and(|arg| arg.contains("rm -rf ./target"))
+            })
+        })
+        .count();
+    assert_eq!(clean_commands, 1);
+    assert_ok(&fixture.output(&["clean"]));
+    assert!(!two.join("target").exists());
+    assert_ok(&fixture.output(&["--host", "a"]));
+    assert!(one.join("target/cache-marker").exists());
+}
+
+#[test]
+fn clean_dry_run_and_invalid_arguments_make_no_remote_changes() {
+    let fixture = Fixture::new(REMOTE);
+    for args in [
+        vec!["clean", "--host", "unknown"],
+        vec!["clean", "--profile", "release"],
+        vec!["--host", "a", "clean"],
+    ] {
+        assert!(!fixture.output(&args).status.success());
+    }
+    assert_eq!(fixture.events("cargo"), Vec::<Value>::new());
+    let output = fixture
+        .command()
+        .current_dir(&fixture.root)
+        .args(["clean", "--dry-run", "--manifest-path"])
+        .arg(fixture.project.join("Cargo.toml"))
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("would clean"));
+    assert!(text.contains("/target"));
+    for tool in ["ssh", "scp", "rsync"] {
+        assert_eq!(fixture.events(tool), Vec::<Value>::new());
+    }
+    assert!(!fixture.project.join("target").exists());
+    assert!(!fixture.project.join("Cargo.lock").exists());
+}
+
+#[test]
+fn clean_refuses_locked_and_symlinked_remote_caches_but_continues_others() {
+    let fixture = Fixture::new(&format!(
+        "{REMOTE}\n[builders.two]\nhost='builder2'\n[hosts.c]\nbuilder='two'\nhost='dest3'\n"
+    ));
+    assert_ok(&fixture.output(&[]));
+    let one = remote_workspace(&fixture, "builder1");
+    let two = remote_workspace(&fixture, "builder2");
+    fs::create_dir(one.join("lock")).unwrap();
+    let output = fixture.output(&["clean"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("workspace locked")
+    );
+    assert!(one.join("target/cache-marker").exists());
+    assert!(!two.join("target").exists());
+    fs::remove_dir(one.join("lock")).unwrap();
+    let saved = one.join("saved-target");
+    fs::rename(one.join("target"), &saved).unwrap();
+    std::os::unix::fs::symlink(&saved, one.join("target")).unwrap();
+    assert!(!fixture.output(&["clean", "--host", "a"]).status.success());
+    assert!(saved.join("cache-marker").exists());
+    assert!(!one.join("lock").exists());
+}
+
+#[test]
+fn failed_remote_deletion_releases_lock_and_allows_retry() {
+    let fixture = Fixture::new(REMOTE);
+    assert_ok(&fixture.output(&[]));
+    let directory = remote_workspace(&fixture, "builder1");
+    let rm = fixture.tools.join("rm");
+    fs::write(
+        &rm,
+        "#!/bin/sh\nif [ \"$1\" = '-rf' ]; then echo 'controlled deletion failure' >&2; exit 1; fi\nexec /bin/rm \"$@\"\n",
+    ).unwrap();
+    fs::set_permissions(&rm, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = fixture.output(&["clean"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("controlled deletion failure")
+    );
+    assert!(directory.join("target/cache-marker").exists());
+    assert!(!directory.join("lock").exists());
+    fs::remove_file(rm).unwrap();
+    assert_ok(&fixture.output(&["clean"]));
+    assert!(!directory.join("target").exists());
+}
+
+#[test]
+fn uncertain_remote_clean_keeps_lock_and_blocks_deployment() {
+    let fixture = Fixture::new(REMOTE);
+    assert_ok(&fixture.output(&[]));
+    let directory = remote_workspace(&fixture, "builder1");
+    let output = fixture
+        .command()
+        .arg("clean")
+        .env("LOSE_CLEAN", "builder1")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("retaining lock"));
+    assert!(directory.join("lock").exists());
+    assert!(directory.join("target/cache-marker").exists());
+    assert!(!fixture.output(&[]).status.success());
+}
+
+#[test]
+fn clean_local_cache_is_shared_and_honors_cargo_target_directory() {
+    let fixture = Fixture::new(
+        "[builders.one]\nhost='local'\n[builders.two]\nhost='local'\n[hosts.a]\nbuilder='one'\nhost='local'\ninstall-dir='installed'\n[hosts.b]\nbuilder='two'\nhost='local'\ninstall-dir='installed'",
+    );
+    let target = fixture.root.join("custom target ' $;meta");
+    let run = |args: &[&str]| {
+        fixture
+            .command()
+            .args(args)
+            .env("CARGO_TARGET_DIR", &target)
+            .output()
+            .unwrap()
+    };
+    assert_ok(&run(&["--host", "a"]));
+    assert!(target.join("cache-marker").exists());
+    assert_ok(&run(&["clean", "--dry-run"]));
+    assert!(target.join("cache-marker").exists());
+    let output = run(&["clean"]);
+    assert_ok(&output);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout)
+            .matches("cleaned")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+    assert!(target.join(".cargo-deploy.lock").exists());
+    assert!(fixture.project.join("installed/app").exists());
+    assert_ok(&run(&["clean"]));
+    for tool in ["ssh", "scp", "rsync"] {
+        assert_eq!(fixture.events(tool), Vec::<Value>::new());
+    }
+}
+
+#[test]
+fn clean_works_at_a_virtual_workspace_without_selecting_a_binary_package() {
+    let fixture = Fixture::new(REMOTE);
+    fs::write(
+        fixture.project.join("Cargo.toml"),
+        "[workspace]\nmembers=['first', 'second']\nresolver='3'\n",
+    )
+    .unwrap();
+    for name in ["first", "second"] {
+        let package = fixture.project.join(name);
+        fs::create_dir_all(package.join("src")).unwrap();
+        fs::write(
+            package.join("Cargo.toml"),
+            format!(
+                "[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n"
+            ),
+        )
+        .unwrap();
+        fs::write(package.join("src/lib.rs"), "").unwrap();
+    }
+    assert_ok(&fixture.output(&["clean"]));
+    let directory = remote_workspace(&fixture, "builder1");
+    assert!(!directory.join("target").exists());
+    assert!(!directory.join("lock").exists());
+    assert_eq!(fixture.events("rsync"), Vec::<Value>::new());
+    assert!(
+        fixture
+            .events("cargo")
+            .iter()
+            .all(|event| event["args"][0] == "metadata")
+    );
+}
+
 #[test]
 fn shares_build_syncs_worktree_preserves_cache_and_replaces_atomically() {
     check_remote_sync(false);

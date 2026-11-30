@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `cargo deploy clean` to remove the current workspace's local and remote
+  build artifacts with deployment locking, host/group selection, and a
+  dry run that previews cache paths. Installed binaries are preserved.
+
 ### Fixed
 
 - Find Homebrew-installed rustup in noninteractive SSH sessions when

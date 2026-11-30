@@ -103,6 +103,9 @@ if name == 'ssh':
     if host == os.environ.get('LOSE_BUILD') and '--message-format' in script:
         print('controlled lost build connection', file=sys.stderr)
         sys.exit(255)
+    if host == os.environ.get('LOSE_CLEAN') and 'rm -rf ./target' in script:
+        print('controlled lost clean connection', file=sys.stderr)
+        sys.exit(255)
     home = Path(os.environ['MOCK_REMOTES']) / host
     home.mkdir(parents=True, exist_ok=True)
     os.environ['HOME'] = str(home)

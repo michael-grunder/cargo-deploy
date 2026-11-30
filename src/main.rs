@@ -3,6 +3,7 @@
 mod add;
 mod artifact;
 mod check;
+mod clean;
 mod cli;
 mod config;
 mod deploy;
@@ -28,6 +29,9 @@ fn run() -> Result<()> {
         return add::run(options, &path, cli.verbose);
     }
     let config = config::Config::read(&path)?;
+    if let Some(cli::Action::Clean(options)) = &cli.action {
+        return clean::run(options, &config, cli.verbose);
+    }
     if matches!(cli.action, Some(cli::Action::List)) {
         list::run(&config);
         return Ok(());
