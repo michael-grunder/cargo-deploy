@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `cargo deploy list` displays configured destinations, builders, Rust targets,
+  install directories, and groups without connecting to hosts.
 - `cargo deploy add SSH-HOST` registers reachable SSH aliases or `user@host`
   destinations, detects OS/architecture and available Rust host triples, and
   preserves existing configuration comments and settings.
@@ -22,3 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Atomic executable replacement with isolated destination failures, retained
   build diagnostics, and a final deployment summary.
 - Example configuration, workflow documentation, and mock-based integration tests.
+
+### Changed
+
+- Terminal output now includes Unicode status symbols, consistent colors and
+  headings, and separate build/host summary lines. Redirected output and dumb
+  terminals remain plain; `NO_COLOR` disables color.

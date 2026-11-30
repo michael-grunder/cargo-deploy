@@ -8,6 +8,7 @@ use anyhow::{Result, ensure};
 use crate::{
     cli::Cli,
     config::{self, Builder, Config},
+    output,
     project::Project,
     remote,
 };
@@ -86,6 +87,7 @@ impl Plan {
     }
 
     pub fn print(&self, project: &Project) {
+        output::heading("Deployment plan");
         println!("Project: {}", project.root.display());
         println!(
             "Package: {} v{}",

@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::{
     config::{self, Config},
-    deploy::status,
+    output::{self, Status, status},
     process, remote,
 };
 
@@ -72,7 +72,7 @@ pub fn run(
                     "local Rust target {target} is not installed"
                 );
             }
-            status("OK", name, "local builder prerequisites");
+            status(Status::Ok, name, "local builder prerequisites");
         } else {
             needs_transfer = true;
             let scripts = checks
@@ -134,18 +134,22 @@ fn run_remote_checks(
                     Err(anyhow::anyhow!("check worker panicked"))
                 }) {
                     Ok(_) => {
-                        status("OK", host, "connectivity and prerequisites");
+                        status(
+                            Status::Ok,
+                            host,
+                            "connectivity and prerequisites",
+                        );
                     }
                     Err(error) => {
                         failures += 1;
-                        status("FAIL", host, &format!("{error:#}"));
+                        status(Status::Fail, host, &format!("{error:#}"));
                     }
                 }
             }
         });
     }
     ensure!(failures == 0, "{failures} environment checks failed");
-    println!("Environment checks passed");
+    output::heading("Environment checks passed");
     Ok(())
 }
 

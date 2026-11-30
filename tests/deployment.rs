@@ -790,3 +790,100 @@ fn add_respects_config_after_subcommand_and_failed_connect_creates_nothing() {
     assert_ok(&output);
     assert!(new_config.exists());
 }
+
+#[test]
+fn list_shows_destinations_builders_targets_directories_and_groups_offline() {
+    let fixture = Fixture::new(&format!(
+        "{REMOTE}\n[builders.native]\nhost='local'\ntarget='aarch64-apple-darwin'\n[hosts.here]\nbuilder='native'\nhost='local'\ninstall-dir='/custom/bin'"
+    ));
+    let output = fixture
+        .command()
+        .current_dir(&fixture.root)
+        .env_remove("NO_COLOR")
+        .args(["list"])
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Deployment targets (3)"));
+    for expected in [
+        "SSH HOST",
+        "BUILDER",
+        "RUST TARGET",
+        "INSTALL DIR",
+        "dest1",
+        "dest2",
+        "native",
+        "local",
+        "aarch64-apple-darwin",
+        "/custom/bin",
+        "~/bin space ' $;meta",
+        "Groups",
+        "both",
+        "a, b",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(text.is_ascii());
+    assert!(!text.contains('\x1b'));
+    for tool in ["cargo", "ssh", "rsync", "scp"] {
+        assert_eq!(fixture.events(tool), Vec::<Value>::new());
+    }
+    assert_eq!(fs::read_dir(&fixture.remotes).unwrap().count(), 0);
+}
+
+#[test]
+fn list_handles_an_empty_config_and_rejects_malformed_config() {
+    let fixture = Fixture::new("");
+    let output = fixture.output(&["list"]);
+    assert_ok(&output);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("No targets configured"));
+    assert!(text.contains("cargo deploy add"));
+    fs::write(&fixture.config, "[hosts.bad]\nbuilder='missing'").unwrap();
+    let output = fixture.output(&["list"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("unknown builder")
+    );
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+}
+
+#[test]
+fn list_terminal_output_respects_color_and_terminal_capabilities() {
+    let fixture = Fixture::new(REMOTE);
+    for (term, no_color) in [
+        ("xterm-256color", false),
+        ("xterm-256color", true),
+        ("dumb", false),
+    ] {
+        let mut command = Command::new("python3");
+        command
+            .args([
+                "-c",
+                include_str!("fixtures/terminal.py"),
+                env!("CARGO_BIN_EXE_cargo-deploy"),
+                "list",
+                "--config",
+            ])
+            .arg(&fixture.config)
+            .current_dir(&fixture.root)
+            .env("TERM", term)
+            .env_remove("NO_COLOR");
+        if no_color {
+            command.env("NO_COLOR", "");
+        }
+        let output = command.output().unwrap();
+        assert_ok(&output);
+        let text = String::from_utf8(output.stdout).unwrap();
+        if term == "dumb" {
+            assert!(text.is_ascii());
+            assert!(!text.contains('\x1b'));
+        } else {
+            assert!(text.contains("▸ Deployment targets"));
+            assert!(text.contains('│'));
+            assert!(text.contains('─'));
+            assert_eq!(text.contains('\x1b'), !no_color);
+        }
+    }
+}

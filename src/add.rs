@@ -10,6 +10,7 @@ use toml_edit::{DocumentMut, Item, Table, value};
 use crate::{
     cli::Add,
     config::{self, Config},
+    output::{self, Status},
     remote,
 };
 
@@ -47,30 +48,38 @@ pub fn run(options: &Add, path: &Path, verbose: bool) -> Result<()> {
     }
     let (_, config) = load(path)?;
     validate_add(&config, name, options.builder.as_deref())?;
-    println!("Checking SSH connectivity to {}...", options.ssh_host);
+    output::status(
+        Status::Check,
+        &options.ssh_host,
+        "Checking SSH connectivity...",
+    );
     let machine = probe(&options.ssh_host, identity.as_deref(), verbose)?;
-    println!(
-        "Connected: {} — {} {} (Rust target: {})",
-        options.ssh_host,
-        machine.os,
-        machine.arch,
-        machine
-            .target
-            .as_deref()
-            .unwrap_or("native; rustc unavailable")
+    output::status(
+        Status::Ok,
+        &options.ssh_host,
+        &format!(
+            "Connected: {} {} (Rust target: {})",
+            machine.os,
+            machine.arch,
+            machine
+                .target
+                .as_deref()
+                .unwrap_or("native; rustc unavailable")
+        ),
     );
     save(path, options, name, identity.as_deref(), &machine)?;
     let builder = options.builder.as_deref().unwrap_or(name);
-    println!(
-        "Added host {name:?} using builder {builder:?} to {}",
-        path.display()
+    output::status(
+        Status::Added,
+        name,
+        &format!("Using builder {builder:?}; saved to {}", path.display()),
     );
     if options.builder.is_none() && (!machine.cargo || machine.target.is_none())
     {
-        eprintln!(
+        output::warning(&format!(
             "Build prerequisite missing on {}: install a working Rust/Cargo toolchain before deploying. Run cargo deploy --check to verify readiness.",
             options.ssh_host
-        );
+        ));
     }
     Ok(())
 }

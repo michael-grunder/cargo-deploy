@@ -62,6 +62,8 @@ pub struct Cli {
 pub enum Action {
     /// Check an SSH host and add it as a deployment destination.
     Add(Add),
+    /// List configured deployment targets without connecting to hosts.
+    List,
 }
 
 #[derive(Debug, Args)]

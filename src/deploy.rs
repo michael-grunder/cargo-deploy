@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::IsTerminal,
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -12,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::{
     artifact, install,
+    output::{self, Status, status},
     plan::{Job, Plan},
     process,
     project::Project,
@@ -28,22 +28,6 @@ struct Summary {
     skipped: usize,
 }
 
-pub fn status(kind: &str, name: &str, detail: &str) {
-    if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
-    {
-        let color = if kind == "FAIL" {
-            31
-        } else if kind == "OK" {
-            32
-        } else {
-            36
-        };
-        println!("\x1b[{color}m{kind:<6}\x1b[0m {name:<16} {detail}");
-    } else {
-        println!("{kind:<6} {name:<16} {detail}");
-    }
-}
-
 pub fn execute(
     plan: &Plan,
     project: &Project,
@@ -51,10 +35,10 @@ pub fn execute(
     verbose: bool,
 ) -> Result<()> {
     let start = Instant::now();
-    println!(
+    output::heading(&format!(
         "Deploying {} v{}",
         project.package.name, project.package.version
-    );
+    ));
     let summaries = thread::scope(|scope| {
         // Joining lazily would serialize the builder jobs.
         #[expect(clippy::needless_collect)]
@@ -72,7 +56,7 @@ pub fn execute(
             .zip(&plan.jobs)
             .map(|(worker, job)| {
                 worker.join().unwrap_or_else(|_| {
-                    status("FAIL", &job.name, "worker panicked");
+                    status(Status::Fail, &job.name, "worker panicked");
                     Summary {
                         builds_failed: 1,
                         skipped: job.destinations.len(),
@@ -90,14 +74,33 @@ pub fn execute(
         total.failed += summary.failed;
         total.skipped += summary.skipped;
     }
-    println!(
-        "Builds: {} successful, {} failed. Installations (hosts): {} successful, {} failed, {} skipped. Elapsed: {:.1}s",
-        total.builds_ok,
-        total.builds_failed,
-        total.installed,
-        total.failed,
-        total.skipped,
+    output::heading(&format!(
+        "Deployment summary ({:.1}s)",
         start.elapsed().as_secs_f64()
+    ));
+    status(
+        if total.builds_failed == 0 {
+            Status::Ok
+        } else {
+            Status::Fail
+        },
+        "Builds",
+        &format!(
+            "{} successful, {} failed",
+            total.builds_ok, total.builds_failed
+        ),
+    );
+    status(
+        if total.failed == 0 && total.skipped == 0 {
+            Status::Ok
+        } else {
+            Status::Fail
+        },
+        "Hosts",
+        &format!(
+            "{} successful, {} failed, {} skipped",
+            total.installed, total.failed, total.skipped
+        ),
     );
     ensure!(
         total.builds_failed == 0 && total.failed == 0 && total.skipped == 0,
@@ -115,20 +118,20 @@ fn worker(
 ) -> Summary {
     let start = Instant::now();
     status(
-        "BUILD",
+        Status::Build,
         &job.name,
         &format!("{}: starting", job.builder.host),
     );
     for destination in &job.destinations {
-        status("WAIT", &destination.name, &job.name);
+        status(Status::Wait, &destination.name, &job.name);
     }
     let result = prepare(job, arguments, project, sources, verbose);
     let (temporary, artifacts) = match result {
         Ok(result) => result,
         Err(error) => {
-            status("FAIL", &job.name, &format!("{error:#}"));
+            status(Status::Fail, &job.name, &format!("{error:#}"));
             for destination in &job.destinations {
-                status("SKIP", &destination.name, "builder failed");
+                status(Status::Skip, &destination.name, "builder failed");
             }
             return Summary {
                 builds_failed: 1,
@@ -138,7 +141,7 @@ fn worker(
         }
     };
     status(
-        "BUILD",
+        Status::Built,
         &job.name,
         &format!("finished in {:.1}s", start.elapsed().as_secs_f64()),
     );
@@ -164,7 +167,7 @@ fn worker(
                                 verbose,
                             )?;
                             status(
-                                "OK",
+                                Status::Ok,
                                 &destination.name,
                                 &destination
                                     .directory
@@ -186,7 +189,7 @@ fn worker(
                     Err(error) => {
                         summary.failed += 1;
                         status(
-                            "FAIL",
+                            Status::Fail,
                             &destination.name,
                             &format!("{error:#}"),
                         );
@@ -421,11 +424,11 @@ impl Drop for RemoteLock {
         if self.held
             && let Err(error) = self.release()
         {
-            eprintln!(
-                "warning: {error:#}; inspect lock at {}:{}",
+            output::warning(&format!(
+                "{error:#}; inspect lock at {}:{}",
                 self.host,
                 self.directory.join("lock").display()
-            );
+            ));
         }
     }
 }

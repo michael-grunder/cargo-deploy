@@ -7,6 +7,8 @@ mod cli;
 mod config;
 mod deploy;
 mod install;
+mod list;
+mod output;
 mod plan;
 mod process;
 mod project;
@@ -25,6 +27,10 @@ fn run() -> Result<()> {
         return add::run(options, &path, cli.verbose);
     }
     let config = config::Config::read(&path)?;
+    if matches!(cli.action, Some(cli::Action::List)) {
+        list::run(&config);
+        return Ok(());
+    }
     let selected = config.select(&cli.host, &cli.group)?;
     if cli.list_hosts {
         for (name, host) in &config.hosts {
@@ -68,7 +74,7 @@ fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {error:#}");
+            output::error(&format!("{error:#}"));
             std::process::ExitCode::FAILURE
         }
     }

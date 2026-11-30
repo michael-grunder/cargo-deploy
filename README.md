@@ -183,6 +183,7 @@ cargo deploy -p my-app --bin my-app --features "tls,cli"
 cargo deploy --manifest-path ../my-app/Cargo.toml --profile dev --unlocked
 cargo deploy --dry-run
 cargo deploy --check
+cargo deploy list
 cargo deploy --list-hosts --list-builders
 cargo deploy --verbose
 cargo-deploy --help
@@ -207,6 +208,15 @@ cargo-deploy --help
 | `-v, --verbose` | Show external commands and stream compiler diagnostics. |
 | `-h, --help` / `-V, --version` | Show help or version. |
 
+`cargo deploy list` displays configured destinations in a table, with their
+SSH hosts, assigned builders, Rust targets, and effective install directories.
+Configured groups and their members appear below the table. It works outside
+a Rust project, accepts `--config PATH`, and reads only local configuration:
+it does not contact hosts or invoke Cargo. The Rust target column describes
+the assigned builder; `native` means no explicit triple is configured.
+Use `cargo deploy --check` to check current connectivity and prerequisites.
+The existing `--list-hosts` and `--list-builders` options remain available.
+
 With no selection, all configured destinations are selected. Host/group
 unions are deduplicated. One package is deployed at a time. The current
 package (or an explicit package manifest) is selected first; a virtual
@@ -228,10 +238,17 @@ and concurrent across remote machines; they never install software or Rust
 targets. A local access check briefly creates and removes a probe file in the
 nearest existing destination ancestor.
 
-Progress is line-oriented, with builder and destination names. Terminal
-status labels use color unless `NO_COLOR` is set. Build failure diagnostics
+Progress is line-oriented, with builder and destination names. Terminals use
+Unicode status symbols (such as `✓`, `✗`, and `↻`), colored labels, and clear
+section headings. Successes are green, failures red, and skipped operations
+yellow; text labels remain visible regardless of color. `NO_COLOR` disables
+color while retaining terminal symbols. Redirected output and `TERM=dumb`
+use plain text with ASCII decoration, without ANSI escapes or animation.
+The target list uses Unicode table separators in supported terminals.
+Build failure diagnostics
 are retained and printed; verbose mode also prints them as they arrive.
-Every started job is joined. The final summary counts successful/failed
+Every started job is joined. The final summary has separate build and host
+result lines and counts successful/failed
 builds and successful/failed/skipped destination installations, plus elapsed
 time. Exit status is nonzero on any failure. One destination can contain
 some updated binaries when another binary fails: atomicity is per binary,
@@ -377,7 +394,8 @@ cargo test --workspace --all-features
 
 Unit and CLI integration tests cover selection, planning, quoting, artifact
 filtering, caches, concurrent builders, failure isolation, atomic installs,
-stale locks, feature requirements, registration, identity propagation, and
-dry runs. The CLI tests use real
+stale locks, feature requirements, registration, identity propagation, target
+listings, and dry runs. Pseudo-terminal tests verify color and plain-output
+behavior. The CLI tests use real
 rsync for filesystem semantics behind a mock transport, and include a real
 local Cargo build. The behavioral specification is [spec/v1.txt](spec/v1.txt).
