@@ -77,11 +77,22 @@ fn local(root: &Path, target: &Path) -> Result<()> {
         }
         Err(error) => return Err(error.into()),
     };
-    ensure!(metadata.is_dir(), "target must be a real directory");
+    ensure!(
+        metadata.is_dir(),
+        "build cache is not a directory: {}",
+        target.display()
+    );
+    // Compare fully resolved paths: a workspace reached through a symlinked
+    // ancestor (such as macOS /tmp or /var) would otherwise look unrelated
+    // to its own target directory and defeat this guard.
     let target = target.canonicalize()?;
+    let root = root
+        .canonicalize()
+        .with_context(|| format!("resolve workspace {}", root.display()))?;
     ensure!(
         !root.starts_with(&target),
-        "refusing to clean the workspace or one of its ancestors"
+        "refusing to clean the workspace or one of its ancestors: {}",
+        target.display()
     );
     let _lock = deploy::lock_local(&target)?;
     // Keep the lock inode in place so waiting deployments share the same lock.
@@ -116,6 +127,22 @@ mod tests {
         assert!(root.join("keep").exists());
         local(&root, &root.join("absent")).unwrap();
         assert!(!root.join("absent").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_workspace_reached_through_a_symlinked_path() {
+        use std::os::unix::fs::symlink;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("keep"), "source").unwrap();
+        let linked = temporary.path().join("linked");
+        symlink(&root, &linked).unwrap();
+        assert!(local(&linked, &root).is_err());
+        assert!(local(&root, &linked).is_err());
+        assert!(root.join("keep").exists());
     }
 
     #[cfg(unix)]

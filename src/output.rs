@@ -1,4 +1,4 @@
-use std::{env, ffi::OsStr, io::IsTerminal};
+use std::{env, ffi::OsStr, io::IsTerminal, sync::OnceLock};
 
 #[derive(Clone, Copy)]
 pub enum Status {
@@ -172,49 +172,43 @@ fn platform_terminal_size() -> (Option<usize>, Option<usize>) {
     (None, None)
 }
 
+/// Terminal capabilities cannot change during one invocation, so detect them
+/// once instead of inspecting the environment for every printed record.
+pub fn stdout_style() -> &'static Style {
+    static STYLE: OnceLock<Style> = OnceLock::new();
+    STYLE.get_or_init(|| Style::detect(std::io::stdout().is_terminal()))
+}
+
+fn stderr_style() -> &'static Style {
+    static STYLE: OnceLock<Style> = OnceLock::new();
+    STYLE.get_or_init(|| Style::detect(std::io::stderr().is_terminal()))
+}
+
 pub fn heading(title: &str) {
-    println!(
-        "{}",
-        Style::detect(std::io::stdout().is_terminal()).heading(title)
-    );
+    println!("{}", stdout_style().heading(title));
 }
 
 pub fn status(status: Status, name: &str, detail: &str) {
     // Emit each complete record with one stdout lock, including from workers.
-    println!(
-        "{}",
-        Style::detect(std::io::stdout().is_terminal())
-            .status(status, name, detail)
-    );
+    println!("{}", stdout_style().status(status, name, detail));
 }
 
 pub fn table<const N: usize>(headers: [&str; N], rows: &[[String; N]]) {
-    println!(
-        "{}",
-        Style::detect(std::io::stdout().is_terminal()).table(headers, rows)
-    );
+    println!("{}", stdout_style().table(headers, rows));
 }
 
 pub fn error(message: &str) {
-    eprintln!(
-        "{}",
-        Style::detect(std::io::stderr().is_terminal())
-            .diagnostic("error", "✗", "31", message)
-    );
+    eprintln!("{}", stderr_style().diagnostic("error", "✗", "31", message));
 }
 
 pub fn notice(message: &str) {
-    println!(
-        "{}",
-        Style::detect(std::io::stdout().is_terminal()).paint(message, "33")
-    );
+    println!("{}", stdout_style().paint(message, "33"));
 }
 
 pub fn warning(message: &str) {
     eprintln!(
         "{}",
-        Style::detect(std::io::stderr().is_terminal())
-            .diagnostic("warning", "!", "33", message)
+        stderr_style().diagnostic("warning", "!", "33", message)
     );
 }
 

@@ -130,21 +130,36 @@ pub fn parse() -> Cli {
     let matches = command
         .clone()
         .get_matches_from(normalize(std::env::args_os()));
-    // Only shared options apply to management commands; never ignore deploy flags.
-    if matches.subcommand_name().is_some() {
-        let conflict = command
-            .get_arguments()
-            .find(|argument| {
-                !argument.is_global_set()
-                    && matches.value_source(argument.get_id().as_str())
-                        == Some(ValueSource::CommandLine)
-            })
-            .map(|argument| argument.get_id().clone());
-        if let Some(id) = conflict {
-            command.error(clap::error::ErrorKind::ArgumentConflict, format!("deployment option {id:?} cannot be used with a subcommand")).exit();
-        }
+    // Management commands accept only the shared options, so a deployment
+    // flag beside a subcommand is reported rather than silently ignored.
+    if matches.subcommand_name().is_some()
+        && let Some(id) = deployment_option(&command, &matches)
+    {
+        command
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                format!(
+                    "deployment option {id:?} cannot be used with a subcommand"
+                ),
+            )
+            .exit();
     }
     Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+}
+
+/// The first non-global option the command line set, if any.
+fn deployment_option(
+    command: &clap::Command,
+    matches: &clap::ArgMatches,
+) -> Option<clap::Id> {
+    command
+        .get_arguments()
+        .find(|argument| {
+            !argument.is_global_set()
+                && matches.value_source(argument.get_id().as_str())
+                    == Some(ValueSource::CommandLine)
+        })
+        .map(|argument| argument.get_id().clone())
 }
 
 pub fn normalize(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {

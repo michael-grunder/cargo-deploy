@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - When `install-dir` is omitted, prefer an existing `~/.cargo/bin` on each
   destination, falling back to `~/.local/bin`. Explicit host and global
   paths still take precedence; listing and dry runs show automatic selection.
+- `--check` reports every selected destination and builder on its own line
+  and keeps checking after a failure on the initiating machine, so one
+  failing check no longer hides the rest. Local install directories are
+  reported like remote prerequisites, and the exit status is unchanged.
 
 ### Fixed
 

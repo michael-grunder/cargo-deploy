@@ -22,65 +22,113 @@ use crate::{
 const CHECK_FAN_OUT: usize = 8;
 
 /// Check selected destinations and their builders. Remote checks are
-/// combined into one SSH session per distinct endpoint.
+/// combined into one SSH session per distinct endpoint, and every check is
+/// reported so one unreachable machine does not hide the others.
 pub fn run(
     config: &Config,
     selected: &BTreeSet<String>,
     verbose: bool,
 ) -> Result<()> {
     ensure!(!selected.is_empty(), "no deployment hosts selected");
-    let mut checks: BTreeMap<Remote, Vec<String>> = BTreeMap::new();
-    let mut builders = BTreeSet::new();
+    let mut remote_checks: BTreeMap<Remote, Vec<String>> = BTreeMap::new();
+    let mut failures = 0;
     for name in selected {
         let destination = &config.hosts[name];
         let directory = destination.install_dir(&config.defaults);
         match destination.location(name) {
             Location::Local => {
-                accessible(&install::local_directory(directory)?)?;
+                failures += report(
+                    name,
+                    "local install directory",
+                    local_directory_check(directory),
+                );
             }
-            Location::Remote(remote) => checks
-                .entry(remote)
+            Location::Remote(endpoint) => remote_checks
+                .entry(endpoint)
                 .or_default()
                 .push(directory_check(directory)?),
         }
-        builders.insert(&destination.builder);
     }
+    let builders: BTreeSet<_> = selected
+        .iter()
+        .map(|name| &config.hosts[name].builder)
+        .collect();
     let mut needs_transfer = false;
     for name in builders {
         let builder = &config.builders[name];
-        let command = builder.command();
-        // Validation guarantees a nonempty command.
-        let program = command[0].as_str();
         match builder.location() {
             Location::Local => {
-                check_local_builder(
-                    program,
-                    builder.target.as_deref(),
-                    verbose,
-                )?;
-                status(Status::Ok, name, "local builder prerequisites");
+                failures += report(
+                    name,
+                    "local builder prerequisites",
+                    check_local_builder(
+                        builder.program(),
+                        builder.target.as_deref(),
+                        verbose,
+                    ),
+                );
             }
-            Location::Remote(remote) => {
+            Location::Remote(endpoint) => {
                 needs_transfer = true;
-                let scripts = checks.entry(remote).or_default();
-                scripts.push(format!("command -v cargo >/dev/null; command -v {} >/dev/null; command -v rsync >/dev/null; perl -MFcntl=:flock -e 1; rsync --version", remote::quote(program)));
+                let scripts = remote_checks.entry(endpoint).or_default();
+                scripts.push(builder_check(builder.program()));
                 scripts.push(directory_check(Some(
                     builder.build_dir(&config.defaults),
                 ))?);
                 if let Some(target) = &builder.target {
-                    scripts.push(format!("lib=$(rustc --print target-libdir --target {}); found=false; for file in \"$lib\"/libcore-*.rlib; do if test -f \"$file\"; then found=true; fi; done; if test \"$found\" != true; then echo {} >&2; exit 1; fi", remote::quote(target), remote::quote(&format!("Rust target {target} is not installed"))));
+                    scripts.push(target_check(target));
                 }
             }
         }
     }
-    if !checks.is_empty() {
+    // Missing local tools are a prerequisite failure of this machine rather
+    // than of any one destination, so they remain fatal.
+    if !remote_checks.is_empty() {
         available(OsStr::new("ssh"))?;
     }
     if needs_transfer {
         available(OsStr::new("rsync"))?;
         process::output(Command::new("rsync").arg("--version"), verbose)?;
     }
-    run_remote_checks(checks, verbose)
+    failures += run_remote_checks(remote_checks, verbose);
+    ensure!(failures == 0, "{failures} environment checks failed");
+    output::heading("Environment checks passed");
+    Ok(())
+}
+
+/// Report one check and count it, so unrelated checks still run.
+fn report(name: &str, description: &str, result: Result<()>) -> usize {
+    match result {
+        Ok(()) => {
+            status(Status::Ok, name, description);
+            0
+        }
+        Err(error) => {
+            status(Status::Fail, name, &format!("{error:#}"));
+            1
+        }
+    }
+}
+
+fn local_directory_check(directory: Option<&Path>) -> Result<()> {
+    accessible(&install::local_directory(directory)?)
+}
+
+/// The build command, Cargo, rsync, and the locking primitive on a builder.
+fn builder_check(program: &str) -> String {
+    format!(
+        "command -v cargo >/dev/null; command -v {} >/dev/null; command -v rsync >/dev/null; perl -MFcntl=:flock -e 1; rsync --version",
+        remote::quote(program)
+    )
+}
+
+/// A configured Rust target, detected through its standard library.
+fn target_check(target: &str) -> String {
+    format!(
+        "lib=$(rustc --print target-libdir --target {}); found=false; for file in \"$lib\"/libcore-*.rlib; do if test -f \"$file\"; then found=true; fi; done; if test \"$found\" != true; then echo {} >&2; exit 1; fi",
+        remote::quote(target),
+        remote::quote(&format!("Rust target {target} is not installed"))
+    )
 }
 
 fn check_local_builder(
@@ -113,10 +161,12 @@ fn check_local_builder(
     Ok(())
 }
 
+/// Run every endpoint's combined script with bounded parallelism, returning
+/// the number of endpoints that failed.
 fn run_remote_checks(
     checks: BTreeMap<Remote, Vec<String>>,
     verbose: bool,
-) -> Result<()> {
+) -> usize {
     let checks: Vec<_> = checks.into_iter().collect();
     let mut failures = 0;
     for chunk in checks.chunks(CHECK_FAN_OUT) {
@@ -158,9 +208,7 @@ fn run_remote_checks(
             }
         });
     }
-    ensure!(failures == 0, "{failures} environment checks failed");
-    output::heading("Environment checks passed");
-    Ok(())
+    failures
 }
 
 fn has_core(path: &Path) -> bool {

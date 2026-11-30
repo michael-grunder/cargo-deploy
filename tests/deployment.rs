@@ -959,6 +959,23 @@ fn checks_and_listing_work_without_a_project() {
 }
 
 #[test]
+fn check_reports_a_rust_target_missing_from_the_builder_toolchain() {
+    let fixture = Fixture::new(
+        "[builders.one]\nhost='builder1'\ntarget='aarch64-unknown-none'\n[hosts.a]\nbuilder='one'",
+    );
+    let output = fixture.output(&["--check"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("Rust target aarch64-unknown-none is not installed")
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("1 environment checks failed")
+    );
+}
+
+#[test]
 fn required_features_and_external_dependencies_are_checked_before_remote_work()
 {
     let fixture = Fixture::new(REMOTE);

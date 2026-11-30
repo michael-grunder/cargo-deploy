@@ -19,81 +19,95 @@ mod remote;
 mod remote_lock;
 mod source;
 
+use std::path::PathBuf;
+
 use anyhow::Result;
+
+use cli::{Action, Cli};
+use config::Config;
 
 fn run() -> Result<()> {
     let cli = cli::parse();
     match &cli.action {
-        Some(cli::Action::Completions { shell }) => {
-            return completions::script(*shell);
-        }
-        Some(cli::Action::Complete {
+        // Completion runs on every Tab press and never reads configuration
+        // or a project, so it is dispatched before anything else.
+        Some(Action::Completions { shell }) => completions::script(*shell),
+        Some(Action::Complete {
             quoted,
             index,
             words,
-        }) => {
-            return completions::complete(*index, words, *quoted);
+        }) => completions::complete(*index, words, *quoted),
+        Some(Action::Add(options)) => {
+            add::run(options, &config_path(&cli)?, cli.verbose)
         }
-        Some(
-            cli::Action::Add(_)
-            | cli::Action::AddLocal(_)
-            | cli::Action::List
-            | cli::Action::Clean(_),
-        )
-        | None => {}
-    }
-    let path = match &cli.config {
-        Some(path) => path.clone(),
-        None => config::default_path()?,
-    };
-    if let Some(cli::Action::Add(options)) = &cli.action {
-        return add::run(options, &path, cli.verbose);
-    }
-    if let Some(cli::Action::AddLocal(options)) = &cli.action {
-        return add::run_local(options, &path, cli.verbose);
-    }
-    let listing = matches!(cli.action, Some(cli::Action::List))
-        || cli.list_hosts
-        || cli.list_builders;
-    let config = match config::Config::read(&path) {
-        Ok(config) => config,
-        Err(error)
-            if listing
-                && error.downcast_ref::<std::io::Error>().is_some_and(
-                    |error| error.kind() == std::io::ErrorKind::NotFound,
-                ) =>
-        {
-            config::Config::parse("", &path)?
+        Some(Action::AddLocal(options)) => {
+            add::run_local(options, &config_path(&cli)?, cli.verbose)
         }
-        Err(error) => return Err(error),
-    };
-    if let Some(cli::Action::Clean(options)) = &cli.action {
-        return clean::run(options, &config, cli.verbose);
+        Some(Action::List) => {
+            list::run(&read_config(&cli, Missing::Empty)?);
+            Ok(())
+        }
+        Some(Action::Clean(options)) => clean::run(
+            options,
+            &read_config(&cli, Missing::Error)?,
+            cli.verbose,
+        ),
+        None => deploy_or_inspect(&cli),
     }
-    if matches!(cli.action, Some(cli::Action::List)) {
-        list::run(&config);
-        return Ok(());
+}
+
+/// How a nonexistent configuration file is treated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    /// Listing configuration reports an empty configuration instead.
+    Empty,
+    Error,
+}
+
+fn config_path(cli: &Cli) -> Result<PathBuf> {
+    cli.config
+        .as_ref()
+        .map_or_else(config::default_path, |path| Ok(path.clone()))
+}
+
+fn read_config(cli: &Cli, missing: Missing) -> Result<Config> {
+    let path = config_path(cli)?;
+    match Config::read(&path) {
+        Err(error) if missing == Missing::Empty && not_found(&error) => {
+            Config::parse("", &path)
+        }
+        result => result,
     }
+}
+
+fn not_found(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Deployment and the inspection modes that share its selection options.
+fn deploy_or_inspect(cli: &Cli) -> Result<()> {
+    let listing = cli.list_hosts || cli.list_builders;
+    let config = read_config(
+        cli,
+        if listing {
+            Missing::Empty
+        } else {
+            Missing::Error
+        },
+    )?;
     // Selection is validated even when only listing configuration.
     let selected = config.select(&cli.host, &cli.group)?;
-    if cli.list_hosts || cli.list_builders {
-        if config.hosts.is_empty() && config.builders.is_empty() {
-            list::empty();
-            return Ok(());
-        }
-        if cli.list_hosts {
-            list::hosts(&config);
-        }
-        if cli.list_builders {
-            list::builders(&config);
-        }
+    if listing {
+        list::selection(&config, cli.list_hosts, cli.list_builders);
         return Ok(());
     }
     if cli.check {
         return check::run(&config, &selected, cli.verbose);
     }
-    let project = project::Project::discover(&cli)?;
-    let plan = plan::Plan::new(&config, &selected, &project, &cli)?;
+    let project = project::Project::discover(cli)?;
+    let plan = plan::Plan::new(&config, &selected, &project, cli)?;
     // Discovered even for dry runs, which report ineligible sources.
     let sources = if plan.needs_sources() {
         Some(source::Sources::discover(&project)?)

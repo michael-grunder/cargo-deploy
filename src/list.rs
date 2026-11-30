@@ -43,14 +43,29 @@ pub fn run(config: &Config) {
     }
 }
 
-pub fn empty() {
+fn empty() {
     output::notice("No targets configured.");
     println!("Add one or more hosts with: cargo deploy add <SSH-HOST>...");
     println!("For example: cargo deploy add hydra pi5");
 }
 
-/// `--list-hosts`: one plain line per destination.
-pub fn hosts(config: &Config) {
+/// `--list-hosts` and `--list-builders`: plain lines for scripts, with the
+/// same empty-configuration hint as `list`.
+pub fn selection(config: &Config, hosts: bool, builders: bool) {
+    if config.hosts.is_empty() && config.builders.is_empty() {
+        empty();
+        return;
+    }
+    if hosts {
+        self::hosts(config);
+    }
+    if builders {
+        self::builders(config);
+    }
+}
+
+/// One plain line per destination.
+fn hosts(config: &Config) {
     for (name, host) in &config.hosts {
         println!(
             "{name:<16} builder={:<16} host={}",
@@ -60,8 +75,8 @@ pub fn hosts(config: &Config) {
     }
 }
 
-/// `--list-builders`: one plain line per builder.
-pub fn builders(config: &Config) {
+/// One plain line per builder.
+fn builders(config: &Config) {
     for (name, builder) in &config.builders {
         println!(
             "{name:<16} host={:<16} target={}",

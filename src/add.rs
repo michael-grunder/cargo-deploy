@@ -40,7 +40,10 @@ pub fn run(options: &Add, path: &Path, verbose: bool) -> Result<()> {
         );
         let name = options.name.as_deref().unwrap_or(host);
         config::validate_word(name, "destination name")?;
-        if options.force || !config.hosts.contains_key(name) {
+        // An existing destination is skipped with a warning below, so its
+        // builder-name collision must not fail the whole batch.
+        let skipped = !options.force && config.hosts.contains_key(name);
+        if !skipped {
             validate_add(
                 &config,
                 name,
