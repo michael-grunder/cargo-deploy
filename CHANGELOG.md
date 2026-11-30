@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `cargo deploy add --force` to re-probe and replace existing destinations
+  and their native builders, or just destinations when using `--builder`.
+
 - `cargo deploy completions bash|zsh` generates startup scripts for
   context-aware command, flag, path, destination, group, and builder
   completion. Host registration uses the shell's SSH host completion;
@@ -28,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Host registration warns and skips existing destination names without
+  connecting, continuing to add the remaining hosts in a batch.
 - Listing without a configuration file or configured targets now succeeds
   with a yellow notice and a hint to add one or more hosts using
   `cargo deploy add`. Malformed and unreadable files still report errors.

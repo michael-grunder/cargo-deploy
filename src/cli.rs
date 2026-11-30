@@ -113,6 +113,9 @@ pub struct Add {
     /// Use an existing builder instead of creating a native builder.
     #[arg(long, value_name = "NAME")]
     pub builder: Option<String>,
+    /// Replace existing destination and native-builder entries after probing.
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Args)]

@@ -40,7 +40,14 @@ pub fn run(options: &Add, path: &Path, verbose: bool) -> Result<()> {
         );
         let name = options.name.as_deref().unwrap_or(host);
         config::validate_word(name, "destination name")?;
-        validate_add(&config, name, options.builder.as_deref())?;
+        if options.force || !config.hosts.contains_key(name) {
+            validate_add(
+                &config,
+                name,
+                options.builder.as_deref(),
+                options.force,
+            )?;
+        }
     }
     let identity = options
         .identity_file
@@ -73,13 +80,19 @@ pub fn run(options: &Add, path: &Path, verbose: bool) -> Result<()> {
             name: options.name.as_deref().unwrap_or(host),
             identity: identity.as_deref(),
             builder: options.builder.as_deref(),
+            force: options.force,
         };
+        if skip_existing(&config, &registration) {
+            continue;
+        }
         output::status(Status::Check, host, "Checking SSH connectivity...");
         let Some(machine) = probe(host, identity.as_deref(), verbose)? else {
             continue;
         };
         describe(host, &machine);
-        save_remote(path, &registration, &machine)?;
+        if !save_remote(path, &registration, &machine)? {
+            continue;
+        }
         output::status(
             Status::Added,
             registration.name,
@@ -127,7 +140,7 @@ pub fn run_local(options: &AddLocal, path: &Path, verbose: bool) -> Result<()> {
     output::status(Status::Check, remote::LOCAL, "Checking local toolchain...");
     let machine = probe_local(verbose)?;
     describe(remote::LOCAL, &machine);
-    save(path, |input, _| update_local(input, options))?;
+    save(path, |input, _| update_local(input, options).map(Some))?;
     output::status(
         Status::Added,
         remote::LOCAL,
@@ -312,10 +325,11 @@ fn validate_add(
     config: &Config,
     name: &str,
     builder: Option<&str>,
+    force: bool,
 ) -> Result<()> {
     ensure!(
-        !config.hosts.contains_key(name),
-        "host {name:?} already exists; choose --name or edit the configuration"
+        !config.local.enabled || name != remote::LOCAL,
+        "the name 'local' is reserved for Cargo installation"
     );
     if let Some(builder) = builder {
         ensure!(
@@ -328,8 +342,8 @@ fn validate_add(
         );
     } else {
         ensure!(
-            !config.builders.contains_key(name),
-            "builder {name:?} already exists; use --builder {name:?} or choose --name"
+            force || !config.builders.contains_key(name),
+            "builder {name:?} already exists; use --builder {name:?}, --force, or choose --name"
         );
     }
     Ok(())
@@ -340,6 +354,18 @@ struct Registration<'a> {
     name: &'a str,
     identity: Option<&'a Path>,
     builder: Option<&'a str>,
+    force: bool,
+}
+
+fn skip_existing(config: &Config, registration: &Registration<'_>) -> bool {
+    if registration.force || !config.hosts.contains_key(registration.name) {
+        return false;
+    }
+    output::warning(&format!(
+        "host {:?} already exists; skipping (use --force to replace it)",
+        registration.name
+    ));
+    true
 }
 
 fn update(
@@ -352,6 +378,7 @@ fn update(
         name,
         identity,
         builder,
+        force: _,
     } = *registration;
     let mut document: DocumentMut =
         input.parse().context("parse editable configuration")?;
@@ -396,17 +423,27 @@ fn save_remote(
     path: &Path,
     registration: &Registration<'_>,
     machine: &Machine,
-) -> Result<()> {
+) -> Result<bool> {
     save(path, |input, config| {
-        validate_add(config, registration.name, registration.builder)?;
-        update(input, registration, machine)
+        // Recheck under the configuration lock: another invocation may
+        // have registered this destination while the SSH probe ran.
+        if skip_existing(config, registration) {
+            return Ok(None);
+        }
+        validate_add(
+            config,
+            registration.name,
+            registration.builder,
+            registration.force,
+        )?;
+        update(input, registration, machine).map(Some)
     })
 }
 
 fn save(
     path: &Path,
-    update: impl FnOnce(&str, &Config) -> Result<String>,
-) -> Result<()> {
+    update: impl FnOnce(&str, &Config) -> Result<Option<String>>,
+) -> Result<bool> {
     let path = writable_path(path)?;
     let parent = path.parent().context("configuration has no parent")?;
     let mut lock_name = path
@@ -427,7 +464,9 @@ fn save(
     // The sidecar inode stays in place so concurrent atomic renames share a lock.
     lock.lock().context("lock configuration for update")?;
     let (input, config) = load(&path)?;
-    let output = update(input.as_deref().unwrap_or(""), &config)?;
+    let Some(output) = update(input.as_deref().unwrap_or(""), &config)? else {
+        return Ok(false);
+    };
     let mut temporary = tempfile::Builder::new()
         .prefix(".cargo-ssh-deploy-config-")
         .tempfile_in(parent)?;
@@ -449,7 +488,7 @@ fn save(
             .persist_noclobber(&path)
             .map_err(|error| error.error)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 fn writable_path(path: &Path) -> Result<PathBuf> {
@@ -479,6 +518,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn concurrent_duplicate_additions_save_only_one_registration() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let barrier = std::sync::Barrier::new(2);
+        let machine = Machine {
+            os: "Linux".into(),
+            arch: "x86_64".into(),
+            target: None,
+            cargo: false,
+        };
+        let saved = std::thread::scope(|scope| {
+            let jobs: Vec<_> = ["first", "second"]
+                .into_iter()
+                .map(|host| {
+                    let path = &path;
+                    let barrier = &barrier;
+                    let machine = &machine;
+                    scope.spawn(move || {
+                        let registration = Registration {
+                            host,
+                            name: "shared",
+                            identity: None,
+                            builder: None,
+                            force: false,
+                        };
+                        barrier.wait();
+                        save_remote(path, &registration, machine).unwrap()
+                    })
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|job| job.join().unwrap())
+                .filter(|saved| *saved)
+                .count()
+        });
+        assert_eq!(saved, 1);
+        let (input, config) = load(&path).unwrap();
+        assert_eq!(config.hosts.len(), 1);
+        assert_eq!(config.builders.len(), 1);
+        let registration = Registration {
+            host: "third",
+            name: "shared",
+            identity: None,
+            builder: None,
+            force: false,
+        };
+        assert!(!save_remote(&path, &registration, &machine).unwrap());
+        assert_eq!(load(&path).unwrap().0, input);
+    }
+
+    #[test]
     fn concurrent_additions_preserve_inline_tables_comments_and_old_inode() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
@@ -490,7 +580,7 @@ mod tests {
             scope.spawn(|| {
                 barrier.wait();
                 save(&path, |input, _| {
-                    update_local(input, &AddLocal { root: None })
+                    update_local(input, &AddLocal { root: None }).map(Some)
                 })
                 .unwrap();
             });
@@ -503,6 +593,7 @@ mod tests {
                         name,
                         identity: None,
                         builder: None,
+                        force: false,
                     };
                     let machine = Machine {
                         os: "Linux".into(),
@@ -542,6 +633,7 @@ mod tests {
             name: "m4",
             identity: None,
             builder: None,
+            force: false,
         };
         let machine = Machine {
             os: "Darwin".into(),
@@ -551,7 +643,7 @@ mod tests {
         };
         save_remote(&link, &registration, &machine).unwrap();
         save(&link, |input, _| {
-            update_local(input, &AddLocal { root: None })
+            update_local(input, &AddLocal { root: None }).map(Some)
         })
         .unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());

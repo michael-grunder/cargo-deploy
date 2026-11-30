@@ -266,6 +266,7 @@ cargo deploy add mini cthulhu hydra cthulhu
 cargo deploy add mike@192.168.1.50 --name arm-server \
   --identity-file ~/.ssh/deploy_ed25519
 cargo deploy add linux2 linux3 --builder hydra
+cargo deploy add pi5 --force
 ```
 
 | Option | Meaning |
@@ -274,12 +275,18 @@ cargo deploy add linux2 linux3 --builder hydra
 | `--name NAME` | Destination and new-builder name; single-host additions only. |
 | `-i, --identity-file PATH` | Local identity file to pass to SSH and rsync. |
 | `--builder NAME` | Assign an existing builder instead of creating one. |
+| `--force` | Re-probe and replace existing destination and native-builder entries. |
 | `--config PATH`, `-v, --verbose` | Shared options, accepted before or after `add`. |
 
 All hosts in one invocation share the same options. `--name` is only allowed
 with one host; otherwise each destination and native builder uses its SSH
 host as its name. Repeated hosts in the same invocation are reported as
 skipped and contacted only once.
+
+Existing destination names produce a warning and are skipped without an SSH
+connection or configuration change. Registration continues with the remaining
+hosts and succeeds even if all destinations already exist. Matching uses the
+configuration name (`--name`, or the SSH host by default).
 
 An unknown or unreachable SSH host, or an authentication failure, is reported
 as `SKIP` with the SSH diagnostic; registration continues with the remaining
@@ -301,9 +308,15 @@ user, port, identity, and proxy settings, including `Include` and `Match`
 rules. `add` neither edits `~/.ssh/config` nor copies private keys. An
 explicit `--identity-file` is saved as an absolute local path.
 
-Existing destinations and builders are never overwritten: choose another
-`--name`, pass `--builder`, or edit the file. `--builder` is an explicit
-compatibility decision; matching architectures never group builders
+Use `--force` to replace entries after a successful probe. Without `--builder`,
+this replaces the destination and same-named builder with newly detected
+settings, removing their previous overrides. Other destinations using that
+builder will use its new settings too. With `--builder NAME`, only the
+destination is replaced; existing builders are preserved. Groups and unrelated
+entries are preserved, and a failed probe leaves existing entries untouched.
+A builder-name collision alone remains an error unless you pass `--force`,
+select an existing `--builder`, or choose another `--name`. `--builder` is an
+explicit compatibility decision; matching architectures never group builders
 automatically.
 
 Registration works outside a Rust project and creates the configuration

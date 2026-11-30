@@ -1514,7 +1514,8 @@ fn add_failures_never_replace_config_or_contact_hosts_for_invalid_input() {
         vec!["add", "one", "two", "--name", "shared"],
         vec!["add", "good", "local"],
         vec!["add", "good", "--identity-file", "missing-key"],
-        vec!["add", "a"],
+        vec!["add", "one"],
+        vec!["add", "host", "--force", "--builder", "missing"],
         vec!["add", "host", "--builder", "missing"],
         vec!["--dry-run", "add", "host"],
     ] {
@@ -1573,6 +1574,134 @@ fn add_respects_config_after_subcommand_and_failed_connect_creates_nothing() {
         .unwrap();
     assert_ok(&output);
     assert!(new_config.exists());
+}
+
+#[test]
+fn add_skips_existing_destinations_without_connecting_or_writing() {
+    let fixture = Fixture::new(REMOTE);
+    for arguments in [
+        vec!["add", "a", "b", "a"],
+        vec!["add", "different-host", "--name", "a"],
+    ] {
+        let output = fixture.output(&arguments);
+        assert_ok(&output);
+        let warning = String::from_utf8_lossy(&output.stderr);
+        assert!(warning.contains("already exists; skipping"), "{warning}");
+        assert!(warning.contains("--force"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("ADDED"));
+        assert_eq!(fs::read_to_string(&fixture.config).unwrap(), REMOTE);
+    }
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+    assert!(!fixture.config.with_extension("toml.lock").exists());
+
+    let output = fixture.output(&["add", "mini", "a", "hydra"]);
+    assert_ok(&output);
+    assert_eq!(fixture.events("ssh").len(), 2);
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    let original: toml::Value = toml::from_str(REMOTE).unwrap();
+    for host in ["a", "b"] {
+        assert_eq!(config["hosts"][host], original["hosts"][host]);
+    }
+    for host in ["mini", "hydra"] {
+        assert_eq!(config["hosts"][host]["host"].as_str(), Some(host));
+    }
+}
+
+#[test]
+fn add_force_replaces_native_entries_and_preserves_unrelated_settings() {
+    let original = format!(
+        "# keep this comment\n{REMOTE}\n[hosts.one]\nhost='old'\nbuilder='one'\ninstall-dir='~/custom'\n"
+    );
+    let fixture = Fixture::new(&original);
+    let output = fixture
+        .command()
+        .args(["add", "new-host", "--name", "one", "--force"])
+        .env("MOCK_RUST_TARGET", "x86_64-unknown-linux-gnu")
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let text = fs::read_to_string(&fixture.config).unwrap();
+    assert!(text.contains("# keep this comment"));
+    let config: toml::Value = toml::from_str(&text).unwrap();
+    let original: toml::Value = toml::from_str(&original).unwrap();
+    for section in ["hosts", "builders"] {
+        assert_eq!(config[section]["one"]["host"].as_str(), Some("new-host"));
+    }
+    assert!(config["hosts"]["one"].get("install-dir").is_none());
+    assert!(config["builders"]["one"].get("build-dir").is_none());
+    assert_eq!(
+        config["builders"]["one"]["target"].as_str(),
+        Some("x86_64-unknown-linux-gnu")
+    );
+    for host in ["a", "b"] {
+        assert_eq!(config["hosts"][host], original["hosts"][host]);
+    }
+    assert_eq!(config["groups"], original["groups"]);
+    assert_eq!(fixture.events("ssh").len(), 1);
+}
+
+#[test]
+fn add_force_with_explicit_builder_preserves_builders_and_deduplicates() {
+    let fixture = Fixture::new(REMOTE);
+    assert_ok(&fixture.output(&[
+        "add",
+        "a",
+        "a",
+        "mini",
+        "--force",
+        "--builder",
+        "one",
+    ]));
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    let original: toml::Value = toml::from_str(REMOTE).unwrap();
+    assert_eq!(config["builders"], original["builders"]);
+    assert_eq!(config["hosts"]["b"], original["hosts"]["b"]);
+    assert_eq!(config["groups"], original["groups"]);
+    for host in ["a", "mini"] {
+        assert_eq!(config["hosts"][host]["host"].as_str(), Some(host));
+        assert_eq!(config["hosts"][host]["builder"].as_str(), Some("one"));
+        assert!(config["hosts"][host].get("install-dir").is_none());
+    }
+    assert_eq!(fixture.events("ssh").len(), 2);
+}
+
+#[test]
+fn add_force_preserves_existing_entries_when_probing_fails() {
+    let fixture = Fixture::new(REMOTE);
+    for (variable, succeeds) in [("FAIL_SSH", true), ("FAIL_PROBE", false)] {
+        let output = fixture
+            .command()
+            .args(["add", "a", "--force"])
+            .env(variable, "a")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), succeeds);
+        assert_eq!(fs::read_to_string(&fixture.config).unwrap(), REMOTE);
+    }
+}
+
+#[test]
+fn add_force_handles_builder_collisions_but_protects_implicit_local() {
+    let fixture = Fixture::new(REMOTE);
+    assert_ok(&fixture.output(&["add", "one", "--force"]));
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    assert_eq!(config["builders"]["one"]["host"].as_str(), Some("one"));
+    assert_eq!(config["hosts"]["one"]["builder"].as_str(), Some("one"));
+
+    let local = "[local]\nenabled=true\n";
+    fs::write(&fixture.config, local).unwrap();
+    let calls = fixture.events("ssh").len();
+    for arguments in [
+        vec!["add", "remote", "--name", "local", "--force"],
+        vec!["add", "remote", "--builder", "local", "--force"],
+    ] {
+        assert!(!fixture.output(&arguments).status.success());
+        assert_eq!(fs::read_to_string(&fixture.config).unwrap(), local);
+    }
+    assert_eq!(fixture.events("ssh").len(), calls);
 }
 
 #[test]
