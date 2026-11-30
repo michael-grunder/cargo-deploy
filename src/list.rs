@@ -4,9 +4,7 @@ use crate::{config::Config, install, output};
 pub fn run(config: &Config) {
     output::heading(&format!("Deployment targets ({})", config.hosts.len()));
     if config.hosts.is_empty() {
-        println!(
-            "No targets configured. Add one with: cargo deploy add <SSH-HOST>"
-        );
+        empty();
         return;
     }
     let rows: Vec<_> = config
@@ -43,6 +41,12 @@ pub fn run(config: &Config) {
             .collect();
         output::table(["GROUP", "TARGETS"], &groups);
     }
+}
+
+pub fn empty() {
+    output::notice("No targets configured.");
+    println!("Add one or more hosts with: cargo deploy add <SSH-HOST>...");
+    println!("For example: cargo deploy add hydra pi5");
 }
 
 /// `--list-hosts`: one plain line per destination.

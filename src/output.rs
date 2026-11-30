@@ -203,6 +203,13 @@ pub fn error(message: &str) {
     );
 }
 
+pub fn notice(message: &str) {
+    println!(
+        "{}",
+        Style::detect(std::io::stdout().is_terminal()).paint(message, "33")
+    );
+}
+
 pub fn warning(message: &str) {
     eprintln!(
         "{}",

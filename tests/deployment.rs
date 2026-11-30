@@ -1822,6 +1822,124 @@ fn list_handles_an_empty_config_and_rejects_malformed_config() {
 }
 
 #[test]
+fn listing_missing_or_empty_config_succeeds_with_registration_hint() {
+    let fixture = Fixture::new("");
+    for missing in [false, true] {
+        if missing {
+            fs::remove_file(&fixture.config).unwrap();
+        }
+        for args in [
+            vec!["list"],
+            vec!["--list-hosts"],
+            vec!["--list-builders"],
+            vec!["--list-hosts", "--list-builders"],
+        ] {
+            let output = fixture
+                .command()
+                .current_dir(&fixture.root)
+                .env_remove("NO_COLOR")
+                .args(args)
+                .output()
+                .unwrap();
+            assert_ok(&output);
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains("No targets configured."));
+            assert!(text.contains("cargo deploy add <SSH-HOST>..."));
+            assert!(!text.contains('\x1b'));
+            assert_eq!(output.stderr, Vec::<u8>::new());
+        }
+        assert!(
+            !fixture
+                .output(&["--list-hosts", "--host", "unknown"])
+                .status
+                .success()
+        );
+    }
+    assert!(!fixture.config.exists());
+    assert_eq!(fs::read_to_string(&fixture.log).unwrap(), "");
+    assert!(!fixture.output(&["--dry-run"]).status.success());
+}
+
+#[test]
+fn listing_missing_default_config_succeeds_without_creating_it() {
+    let temporary = tempfile::tempdir().unwrap();
+    for xdg in [Some("xdg"), None] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-deploy"));
+        command.arg("list").env("HOME", temporary.path());
+        if let Some(xdg) = xdg {
+            command.env("XDG_CONFIG_HOME", temporary.path().join(xdg));
+        } else {
+            command.env_remove("XDG_CONFIG_HOME");
+        }
+        let output = command.output().unwrap();
+        assert_ok(&output);
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("cargo deploy add <SSH-HOST>...")
+        );
+        assert_eq!(output.stderr, Vec::<u8>::new());
+    }
+    assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn listing_rejects_invalid_and_unreadable_configuration() {
+    let fixture = Fixture::new("[invalid toml");
+    for args in ["list", "--list-hosts", "--list-builders"] {
+        let output = fixture.output(&[args]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("parse configuration")
+        );
+    }
+    fs::remove_file(&fixture.config).unwrap();
+    // A directory produces a read error even when tests run as root.
+    fs::create_dir(&fixture.config).unwrap();
+    for args in ["list", "--list-hosts", "--list-builders"] {
+        let output = fixture.output(&[args]);
+        assert!(!output.status.success());
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains("read configuration"));
+        assert!(text.contains(fixture.config.to_str().unwrap()));
+        assert_eq!(output.stdout, Vec::<u8>::new());
+    }
+    assert_eq!(fs::read_to_string(&fixture.log).unwrap(), "");
+}
+
+#[test]
+fn empty_listing_notice_is_yellow_only_when_color_is_enabled() {
+    let fixture = Fixture::new("");
+    for missing in [false, true] {
+        if missing {
+            fs::remove_file(&fixture.config).unwrap();
+        }
+        for (term, no_color) in [
+            ("xterm-256color", false),
+            ("xterm-256color", true),
+            ("dumb", false),
+        ] {
+            let mut command = fixture.pty_command(&["list"]);
+            command.env("TERM", term);
+            if no_color {
+                command.env("NO_COLOR", "");
+            }
+            let output = command.output().unwrap();
+            assert_ok(&output);
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains("No targets configured."));
+            assert!(text.contains("cargo deploy add <SSH-HOST>..."));
+            let colored = term != "dumb" && !no_color;
+            assert_eq!(
+                text.contains("\x1b[33mNo targets configured."),
+                colored
+            );
+            assert_eq!(text.contains('\x1b'), colored);
+        }
+    }
+}
+
+#[test]
 fn list_terminal_output_respects_color_and_terminal_capabilities() {
     let fixture = Fixture::new(REMOTE);
     for (term, no_color) in [

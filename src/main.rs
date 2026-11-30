@@ -32,7 +32,21 @@ fn run() -> Result<()> {
     if let Some(cli::Action::AddLocal(options)) = &cli.action {
         return add::run_local(options, &path, cli.verbose);
     }
-    let config = config::Config::read(&path)?;
+    let listing = matches!(cli.action, Some(cli::Action::List))
+        || cli.list_hosts
+        || cli.list_builders;
+    let config = match config::Config::read(&path) {
+        Ok(config) => config,
+        Err(error)
+            if listing
+                && error.downcast_ref::<std::io::Error>().is_some_and(
+                    |error| error.kind() == std::io::ErrorKind::NotFound,
+                ) =>
+        {
+            config::Config::parse("", &path)?
+        }
+        Err(error) => return Err(error),
+    };
     if let Some(cli::Action::Clean(options)) = &cli.action {
         return clean::run(options, &config, cli.verbose);
     }
@@ -43,6 +57,10 @@ fn run() -> Result<()> {
     // Selection is validated even when only listing configuration.
     let selected = config.select(&cli.host, &cli.group)?;
     if cli.list_hosts || cli.list_builders {
+        if config.hosts.is_empty() && config.builders.is_empty() {
+            list::empty();
+            return Ok(());
+        }
         if cli.list_hosts {
             list::hosts(&config);
         }

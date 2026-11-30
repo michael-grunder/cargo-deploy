@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Listing without a configuration file or configured targets now succeeds
+  with a yellow notice and a hint to add one or more hosts using
+  `cargo deploy add`. Malformed and unreadable files still report errors.
 - Host registration reports SSH connection failures as nonfatal skips and
   continues with the remaining hosts, even when no host is reachable.
 - When `install-dir` is omitted, prefer an existing `~/.cargo/bin` on each

@@ -106,8 +106,9 @@ default remote cache is now `~/.cache/cargo-ssh-deploy`; set
 `build-dir = "~/.cache/cargo-deploy"` to reuse existing caches. Existing
 files are not moved or deleted automatically.
 
-Missing configuration is an error, except for `add` and `add-local`, which
-create it. Malformed configuration is always an error. There is no
+Missing configuration is treated as empty when listing targets or builders;
+`add` and `add-local` create it. Other commands require an existing file.
+Malformed or unreadable configuration is always an error. There is no
 per-project deployment configuration.
 
 ### Example
@@ -376,6 +377,9 @@ builders, Rust targets (`native` when none is configured), and effective
 install directories, followed by groups. `--list-hosts` and
 `--list-builders` print the same configuration as plain lines. Listing
 works outside a Rust project and never contacts hosts or invokes Cargo.
+With no configuration or no configured targets/builders, listing succeeds
+and shows a yellow notice (when color is enabled) with a hint to add one or
+more hosts, for example `cargo deploy add hydra pi5`.
 
 `--dry-run` prints the package, binaries, builders, build commands, sync
 paths, caches, and install paths. It inspects the project with
