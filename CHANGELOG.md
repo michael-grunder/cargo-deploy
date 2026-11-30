@@ -8,43 +8,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Opt-in `[local]` configuration to run `cargo install --path` on the
+  initiating machine alongside remote builds, with Cargo installation
+  tracking, a configurable root, and `local` host/group selection.
+- `cargo deploy add-local [--root PATH]` to enable local Cargo installation
+  with platform/toolchain detection and defaults, preserving existing
+  settings.
+- Batch registration with `cargo deploy add HOST...`, sharing builder and
+  identity overrides across hosts and skipping repeated names.
 - `cargo deploy add --force` to re-probe and replace existing destinations
   and their native builders, or just destinations when using `--builder`.
-
+- `cargo deploy clean` to remove the current workspace's local and remote
+  build artifacts with deployment locking, host/group selection, and a
+  dry run that previews cache paths. Installed binaries are preserved.
 - `cargo deploy completions bash|zsh` generates startup scripts for
   context-aware command, flag, path, destination, group, and builder
   completion. Host registration uses the shell's SSH host completion;
   configured names refresh without regenerating the script.
 
-- Batch registration with `cargo deploy add HOST...`, sharing builder and
-  identity overrides across hosts and skipping repeated names.
-- `cargo deploy add-local [--root PATH]` to enable local Cargo installation
-  with platform/toolchain detection and defaults, preserving existing settings.
-
-- Opt-in `[local]` configuration to run `cargo install --path` on the
-  initiating machine alongside remote builds, with Cargo installation
-  tracking, a configurable root, and `local` host/group selection.
-
-- `cargo deploy clean` to remove the current workspace's local and remote
-  build artifacts with deployment locking, host/group selection, and a
-  dry run that previews cache paths. Installed binaries are preserved.
-
 ### Changed
 
-- Host registration warns and skips existing destination names without
-  connecting, continuing to add the remaining hosts in a batch.
-- Listing without a configuration file or configured targets now succeeds
-  with a yellow notice and a hint to add one or more hosts using
-  `cargo deploy add`. Malformed and unreadable files still report errors.
-- Host registration reports SSH connection failures as nonfatal skips and
-  continues with the remaining hosts, even when no host is reachable.
 - When `install-dir` is omitted, prefer an existing `~/.cargo/bin` on each
   destination, falling back to `~/.local/bin`. Explicit host and global
-  paths still take precedence; listing and dry runs show automatic selection.
+  paths still take precedence; listing and dry runs show automatic
+  selection.
 - `--check` reports every selected destination and builder on its own line
   and keeps checking after a failure on the initiating machine, so one
   failing check no longer hides the rest. Local install directories are
   reported like remote prerequisites, and the exit status is unchanged.
+- Host registration warns and skips existing destination names without
+  connecting, continuing to add the remaining hosts in a batch.
+- Host registration reports SSH connection failures as nonfatal skips and
+  continues with the remaining hosts, even when no host is reachable.
+- Listing without a configuration file or configured targets now succeeds
+  with a yellow notice and a hint to add one or more hosts using
+  `cargo deploy add`. Malformed and unreadable files still report errors.
 
 ### Fixed
 
@@ -56,7 +54,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Isolate the new lock protocol in `v2-` build caches so older installed
   versions cannot bypass it. Existing caches and legacy locks are preserved;
   the first deployment with the new version rebuilds its cache.
-
 - Find Homebrew-installed rustup in noninteractive SSH sessions when
   registering hosts, checking prerequisites, and building, without
   overriding toolchains already on the remote PATH.

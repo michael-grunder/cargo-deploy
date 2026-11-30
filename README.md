@@ -32,7 +32,7 @@ Install from [crates.io](https://crates.io/crates/cargo-ssh-deploy):
 cargo install cargo-ssh-deploy
 ```
 
-Or install from a local checkout:
+Or from a local checkout:
 
 ```sh
 cargo install --path .
@@ -40,22 +40,37 @@ cargo install --path .
 
 Use current stable Rust (edition 2024). Linux and macOS are supported.
 
-The package is named `cargo-ssh-deploy`, but installs the `cargo-deploy`
+The package is named `cargo-ssh-deploy` and installs the `cargo-deploy`
 binary, invoked as `cargo deploy` or directly as `cargo-deploy`. The
-GitHub repository is
+repository is
 [`michael-grunder/cargo-deploy`](https://github.com/michael-grunder/cargo-deploy).
 
-Starting with v0.1.1, use `cargo deploy` in place of `cargo ssh-deploy`.
-The configuration location is unchanged from v0.1.0. See
-[Remote build directories](#remote-build-directories) for cache migration.
+### Upgrading
+
+Nothing is migrated automatically, and old files are never moved or deleted.
+
+- **From v0.1.0:** the command is now `cargo deploy` rather than
+  `cargo ssh-deploy`. The configuration location is unchanged.
+- **From an earlier `cargo-deploy` source build:** move your configuration
+  to `cargo-ssh-deploy/config.toml` or pass its old path with
+  `--config PATH`. The default remote cache is now
+  `~/.cache/cargo-ssh-deploy`; set `build-dir = "~/.cache/cargo-deploy"` to
+  keep using existing caches.
+- **From any version before the `v2-` cache layout:** builder caches now
+  use OS file locks instead of lock directories, so the first deployment
+  rebuilds in a new cache directory. See
+  [Remote build directories](#remote-build-directories).
+
+Install the updated executable on every machine you initiate deployments
+from. Older executables keep using the old caches and locks.
 
 ## Prerequisites
 
 **Initiating machine** (where you run `cargo deploy`):
 
 - Cargo, for project discovery.
-- For remote builders or destinations: OpenSSH `ssh`; remote builds also
-  require rsync. Artifact retrieval uses SSH directly.
+- For remote builders or destinations: OpenSSH `ssh`. Remote builds also
+  need rsync. Artifact retrieval uses SSH directly.
 
 **Remote builders:**
 
@@ -63,18 +78,19 @@ The configuration location is unchanged from v0.1.0. See
   libraries.
 - rsync, available in the noninteractive SSH environment. rsync 3+, Apple's
   bundled rsync 2.6.9, and openrsync are supported.
-- Perl with its core `Fcntl` module, for OS-managed workspace locks.
-  No Perl packages, remote daemon, or installed cargo-deploy are needed.
+- Perl with its core `Fcntl` module, for OS-managed workspace locks. No Perl
+  packages, remote daemon, or installed cargo-deploy are needed.
 
-**Destinations:** SSH and standard Unix utilities: `sh`, `cat`, `mkdir`,
-`mktemp`, `wc`, `tr`, `chmod`, `mv`, and `rm`.
+**Destinations:** SSH plus `sh` and the standard utilities it calls:
+`cat`, `mkdir`, `mktemp`, `wc`, `tr`, `test`, `chmod`, `mv`, `rm`, and
+`dirname` for `--check`.
 
 Local-only deployments need neither SSH nor rsync.
 
-Only the initiating machine authenticates to other machines. Your existing
-SSH aliases, agents, identity files, ProxyJump, and multiplexing settings
-are used. SSH runs in batch mode: host keys must already be trusted, no
-passwords are prompted for, and host-key verification remains enabled.
+Only the initiating machine authenticates to other machines, using your
+existing SSH aliases, agents, identity files, ProxyJump, and multiplexing
+settings. SSH runs in batch mode: host keys must already be trusted, no
+passwords are prompted for, and host-key verification stays enabled.
 
 ## Quick start
 
@@ -101,23 +117,17 @@ The global configuration file is
 empty. The same location is used on Linux and macOS. Override it with
 `--config PATH`.
 
-If upgrading from an earlier `cargo-deploy` source build, move your existing
-configuration to the new location or pass its old path with `--config`. The
-default remote cache is now `~/.cache/cargo-ssh-deploy`; set
-`build-dir = "~/.cache/cargo-deploy"` to reuse existing caches. Existing
-files are not moved or deleted automatically.
-
-Missing configuration is treated as empty when listing targets or builders;
-`add` and `add-local` create it. Other commands require an existing file.
-Malformed or unreadable configuration is always an error. There is no
-per-project deployment configuration.
+`add` and `add-local` create the file. Listing targets or builders treats a
+missing file as empty; other commands require it. Malformed or unreadable
+configuration is always an error. There is no per-project deployment
+configuration.
 
 ### Example
 
-This configuration, also in
-[config.example.toml](https://github.com/michael-grunder/cargo-deploy/blob/main/config.example.toml),
-runs **three builds and five installations** (add `[local]` below to
-install on the initiating machine too):
+This configuration runs **three builds and five installations** (add
+`[local]` to install on the initiating machine too). A commented version
+with optional keys is in
+[config.example.toml](https://github.com/michael-grunder/cargo-deploy/blob/main/config.example.toml):
 
 ```toml
 [defaults]
@@ -177,38 +187,22 @@ compatibility.
 
 ### Reference
 
-`[local]` (optional):
+`[local]` (optional; see
+[Local and cross-compilation workflows](#local-and-cross-compilation-workflows)):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Also build and install the selected package locally with Cargo. |
 | `root` | `"~/.cargo"` | Cargo installation root; executables go in its `bin/` directory. |
 
-When enabled, this creates a destination and builder named `local`. Those
-names must not already exist in `[hosts]` or `[builders]`, and other hosts
-cannot use this implicit builder. Groups can include `local`.
-
 `[defaults]` (optional):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `install-dir` | automatic | Existing `~/.cargo/bin`, otherwise `~/.local/bin`. |
+| `install-dir` | automatic | Install directory on every destination. |
 | `build-dir` | `"~/.cache/cargo-ssh-deploy"` | Persistent cache directory on remote builders. |
 | `profile` | `"release"` | Cargo build profile. |
 | `locked` | `true` | Pass `--locked` to Cargo. |
-
-When `install-dir` is omitted at both levels, each destination uses
-`~/.cargo/bin` if it is a directory; otherwise it uses `~/.local/bin`,
-creating it if needed. Explicit host settings override global defaults and
-bypass detection, even if the configured directory does not exist yet.
-An installation failure in the selected directory is reported without
-retrying another directory.
-
-`list` and remote dry runs show this automatic choice without contacting
-hosts. Deployment resolves it on the destination and reports the selected
-path. This selection uses `~/.cargo/bin`; custom Cargo roots require an
-explicit `install-dir`. The opt-in `[local]` Cargo installation continues
-to use `local.root` and does not apply this fallback.
 
 `[builders.NAME]`:
 
@@ -232,15 +226,22 @@ to use `local.root` and does not apply this fallback.
 `[groups]` maps a group name to a list of destination names (not SSH
 aliases). Groups cannot contain other groups.
 
-### Validation
+### Install directories
 
-The whole configuration is validated before any remote operation. Unknown
-fields, unknown builder or destination references, empty commands or
-directories, and unsafe SSH host names are rejected.
+With no `install-dir` at either level, each destination uses `~/.cargo/bin`
+if that is a directory, and otherwise `~/.local/bin`, creating it if needed.
 
-SSH hosts may be aliases, DNS names, IPv4 addresses, or bracketed IPv6
-addresses, optionally prefixed with `user@`. Put ports and other connection
-options in your SSH configuration.
+- An explicit host or global `install-dir` always wins, even if the
+  directory does not exist yet.
+- The choice is made per destination, on that destination, and the selected
+  path is reported during deployment. `list` and dry runs show
+  `auto (...)` instead, because they never contact hosts.
+- Automatic selection uses `~/.cargo/bin` literally; a custom Cargo root
+  needs an explicit `install-dir`.
+- An installation failure in the chosen directory is reported as a failure;
+  no other directory is tried.
+- The opt-in `[local]` Cargo installation ignores `install-dir` entirely
+  and uses `local.root`.
 
 ### Paths and identity files
 
@@ -251,10 +252,20 @@ options in your SSH configuration.
   directory. Relative local install directories are relative to the
   directory where cargo-ssh-deploy was invoked.
 - `identity-file` always names a file on the initiating machine and is
-  passed to every SSH and rsync connection for that machine. `~/`
-  expands locally; relative paths are relative to the invoking directory, so
+  passed to every SSH and rsync connection for that machine. `~/` expands
+  locally and relative paths resolve against the invoking directory, so
   prefer absolute paths or `~/`. Without it, SSH selects identities from its
   configuration and agent. It cannot be used with `host = "local"`.
+
+### Validation
+
+The whole configuration is validated before any remote operation. Unknown
+fields, unknown builder or destination references, empty commands or
+directories, and unsafe SSH host names are rejected.
+
+SSH hosts may be aliases, DNS names, IPv4 addresses, or bracketed IPv6
+addresses, optionally prefixed with `user@`. Put ports and other connection
+options in your SSH configuration.
 
 ## Registering hosts
 
@@ -262,7 +273,7 @@ options in your SSH configuration.
 or `user@host` addresses:
 
 ```sh
-cargo deploy add mini cthulhu hydra cthulhu
+cargo deploy add mini cthulhu hydra
 cargo deploy add mike@192.168.1.50 --name arm-server \
   --identity-file ~/.ssh/deploy_ed25519
 cargo deploy add linux2 linux3 --builder hydra
@@ -278,56 +289,71 @@ cargo deploy add pi5 --force
 | `--force` | Re-probe and replace existing destination and native-builder entries. |
 | `--config PATH`, `-v, --verbose` | Shared options, accepted before or after `add`. |
 
-All hosts in one invocation share the same options. `--name` is only allowed
-with one host; otherwise each destination and native builder uses its SSH
-host as its name. Repeated hosts in the same invocation are reported as
-skipped and contacted only once.
+### What `add` does
 
-Existing destination names produce a warning and are skipped without an SSH
-connection or configuration change. Registration continues with the remaining
-hosts and succeeds even if all destinations already exist. Matching uses the
-configuration name (`--name`, or the SSH host by default).
+For each host it checks SSH connectivity, detects the remote OS and
+architecture, and writes a destination with its own native builder. The
+builder's `target` comes from `rustc -vV` when available;
+cargo-ssh-deploy never guesses a Linux ABI from `uname`. Without a detected
+triple, `target` is omitted and Cargo uses its native default.
 
-An unknown or unreachable SSH host, or an authentication failure, is reported
-as `SKIP` with the SSH diagnostic; registration continues with the remaining
-hosts. Connection skips are nonfatal even if every host is skipped, and
-skipped hosts are not written to configuration. This lets you reuse the same
-host list on machines where some aliases (including self) are unavailable.
-Only the literal `local` bypasses SSH; use `add-local` for local installation.
+The SSH host is saved as given, so SSH keeps resolving its hostname, user,
+port, identity, and proxy settings, including `Include` and `Match` rules.
+`add` never edits `~/.ssh/config`, copies private keys, or installs
+software. An explicit `--identity-file` is saved as an absolute local path.
 
-`add` checks SSH connectivity, detects the remote OS and architecture, and
-creates a destination with its own native builder. The builder's `target` is
-read from `rustc -vV` when available; cargo-ssh-deploy never guesses a Linux ABI
-from `uname`. Without a detected triple, `target` is omitted and Cargo uses
-its native default. If Rust or Cargo is missing, registration still succeeds
-with a prerequisite warning. `add` never installs software; use `--check`
-afterward to verify readiness.
+If Rust or Cargo is missing, registration still succeeds and prints a
+prerequisite warning. Run `cargo deploy --check` afterwards to verify
+readiness.
 
-The SSH host is saved as given, so SSH continues to resolve its hostname,
-user, port, identity, and proxy settings, including `Include` and `Match`
-rules. `add` neither edits `~/.ssh/config` nor copies private keys. An
-explicit `--identity-file` is saved as an absolute local path.
-
-Use `--force` to replace entries after a successful probe. Without `--builder`,
-this replaces the destination and same-named builder with newly detected
-settings, removing their previous overrides. Other destinations using that
-builder will use its new settings too. With `--builder NAME`, only the
-destination is replaced; existing builders are preserved. Groups and unrelated
-entries are preserved, and a failed probe leaves existing entries untouched.
-A builder-name collision alone remains an error unless you pass `--force`,
-select an existing `--builder`, or choose another `--name`. `--builder` is an
-explicit compatibility decision; matching architectures never group builders
-automatically.
-
-Registration works outside a Rust project and creates the configuration
-directory if needed. It preserves comments and existing settings, replaces
-the file atomically, and serializes concurrent additions with a persistent
+Registration works outside a Rust project, creates the configuration
+directory if needed, preserves comments and existing settings, replaces the
+file atomically, and serializes concurrent additions with a persistent
 `config.toml.lock` sidecar. A symlinked configuration keeps its symlink and
-the target file's permissions. Invalid arguments, name conflicts, and malformed
-configuration are rejected before contacting any host. Unsupported platforms,
-invalid probe responses, missing local tools, and configuration write errors
-remain fatal. Each successful addition is saved immediately; later failures
-do not undo earlier additions.
+the target file's permissions.
+
+### Batches and conflicts
+
+All hosts in one invocation share the same options. `--name` is only allowed
+with one host; otherwise each destination and native builder is named after
+its SSH host.
+
+- A repeated host in the same invocation is reported as skipped and
+  contacted once.
+- An existing destination name produces a warning and is skipped without an
+  SSH connection or configuration change. Matching uses the configuration
+  name (`--name`, or the SSH host).
+- An unknown or unreachable host, or an authentication failure, is reported
+  as `SKIP` with the SSH diagnostic. Nothing is written for it.
+- Registration continues with the remaining hosts and succeeds even when
+  every host is skipped, so the same host list can be reused on machines
+  where some aliases (including the machine itself) are unavailable.
+- Each successful addition is saved immediately; a later failure does not
+  undo earlier ones.
+- Invalid arguments, name conflicts, and malformed configuration are
+  rejected before contacting any host. Unsupported platforms, invalid probe
+  responses, missing local tools, and write errors remain fatal.
+
+Only the literal `local` bypasses SSH; use
+[`add-local`](#local-and-cross-compilation-workflows) for this machine.
+
+### Replacing entries
+
+A builder-name collision is an error unless you pass `--force`, select an
+existing `--builder`, or choose another `--name`.
+
+`--force` replaces entries after a successful probe:
+
+- Without `--builder`, both the destination and its same-named builder are
+  replaced with newly detected settings, dropping their previous overrides.
+  Other destinations using that builder get its new settings too.
+- With `--builder NAME`, only the destination is replaced; builders are
+  preserved.
+- Groups and unrelated entries are preserved, and a failed probe leaves
+  existing entries untouched.
+
+`--builder` is an explicit compatibility decision; matching architectures
+never group builders automatically.
 
 ## Usage
 
@@ -369,6 +395,11 @@ cargo-deploy --help
 | `-v, --verbose` | Show external commands and stream compiler diagnostics. |
 | `-h, --help` / `-V, --version` | Show help or version. |
 
+The subcommands are `add`, `add-local`, `list`, `clean`, and `completions`.
+Each takes its own options plus the shared `--config` and `--verbose`; a
+deployment option used beside a subcommand is an error rather than being
+silently ignored.
+
 ### Selecting destinations, packages, and binaries
 
 With no `--host` or `--group`, every configured destination is selected.
@@ -387,14 +418,13 @@ installed. Local Cargo invocations honor the `CARGO` environment variable.
 
 ### Inspecting without deploying
 
-`cargo deploy list` shows a table of destinations with their SSH hosts,
+`cargo deploy list` prints a table of destinations with their SSH hosts,
 builders, Rust targets (`native` when none is configured), and effective
 install directories, followed by groups. `--list-hosts` and
-`--list-builders` print the same configuration as plain lines. Listing
-works outside a Rust project and never contacts hosts or invokes Cargo.
-With no configuration or no configured targets/builders, listing succeeds
-and shows a yellow notice (when color is enabled) with a hint to add one or
-more hosts, for example `cargo deploy add hydra pi5`.
+`--list-builders` print the same configuration as plain lines. Listing works
+outside a Rust project and never contacts hosts or invokes Cargo. With no
+configuration file or no configured targets, it succeeds with a notice and a
+hint to add a host.
 
 `--dry-run` prints the package, binaries, builders, build commands, sync
 paths, caches, and install paths. It inspects the project with
@@ -403,31 +433,35 @@ resolve or download dependencies, change `Cargo.lock`, connect to hosts,
 build, synchronize, or create directories. It still validates the workspace
 layout and source eligibility.
 
-`--check` works outside a Rust project. It checks connectivity, required
-tools, configured Rust targets, and directory access, concurrently and with
-bounded parallelism, using one SSH session per machine. It never installs
-software or Rust targets. A local destination check briefly creates and
-removes a probe file in the nearest existing ancestor of the install
-directory.
+`--check` verifies connectivity, required tools, configured Rust targets,
+and directory access, using one SSH session per machine with bounded
+parallelism. It works outside a Rust project and never installs software or
+Rust targets. A local destination check briefly creates and removes a probe
+file in the nearest existing ancestor of its install directory. Each
+selected machine is reported on its own line, local destinations and
+builders included, and checking continues after a failure so that one
+machine does not hide the others. The exit status is nonzero if any check
+failed.
 
 ### Output and exit status
 
 When `stdout` is a capable terminal (and `--verbose` is not set), deployment
 renders one live-updating line per destination in Cargo's style. Each line
-shows right-aligned colored phase verbs (`Connecting`, `Syncing`, `Building`,
-`Retrieving`, `Installing`, `Deployed`, `Skipped`, `Failed`), elapsed time,
-and live Cargo compile progress (`[===>   ] done/total: crates`) parsed from
-`cargo build` as packages compile.
+shows a right-aligned colored phase verb (`Connecting`, `Syncing`,
+`Building`, `Retrieving`, `Installing`, `Deployed`, `Skipped`, `Failed`),
+elapsed time, and live Cargo compile progress
+(`[===>   ] done/total: crates`) parsed from `cargo build` as packages
+compile.
 
 `NO_COLOR` disables colors while keeping terminal symbols and live updates.
 When `stdout` is redirected, `TERM=dumb`, or `--verbose` is set, output uses
 one line per event labeled with builder and destination names; redirected
 output and `TERM=dumb` stay plain ASCII without escape sequences.
 
-Build failure diagnostics are retained and printed cleanly after live progress
-finishes; `--verbose` also streams commands and diagnostics as they arrive. A
-failed build skips only its own destinations, and a failed installation affects
-only its destination.
+Build failure diagnostics are retained and printed cleanly after live
+progress finishes; `--verbose` also streams commands and diagnostics as they
+arrive. A failed build skips only its own destinations, and a failed
+installation affects only its destination.
 
 The final summary reports elapsed time, successful and failed builds, and
 successful, failed, and skipped destinations. The exit status is nonzero if
@@ -436,18 +470,18 @@ anything failed.
 ## Shell completions
 
 Generate and source completions for Bash or Zsh. Both `cargo deploy` and
-`cargo-deploy` are supported, including `cargo +toolchain deploy`.
-Keep `cargo-deploy` on your `PATH`; the script queries it when you press Tab.
+`cargo-deploy` are supported, including `cargo +toolchain deploy`. Keep
+`cargo-deploy` on your `PATH`; the script queries it when you press Tab.
 
 For **Bash**, add this after your bash-completion and Cargo completion setup
-in `~/.bashrc` (or the startup file sourced by your login shell):
+in `~/.bashrc` (or the startup file your login shell sources):
 
 ```bash
 source <(cargo deploy completions bash)
 ```
 
 Load the `bash-completion` package for SSH aliases and complete handling of
-paths and `--option=value`. Basic command/option completion also works
+paths and `--option=value`. Basic command and option completion also works
 without it. macOS's Bash 3.2 is supported with a compatible bash-completion
 version.
 
@@ -466,11 +500,11 @@ commands and define `_cargo-deploy` for subcommand delegation. Source them
 last if another completion setup replaces the `cargo` handler. With no
 existing Cargo handler, they complete `deploy` at the Cargo command level.
 
-Completion includes:
+Completion covers:
 
 - Subcommands and their applicable flags, plus `bash`/`zsh` shell names.
 - Configured destinations for `--host`, groups for `--group`, and builders
-  for `add --builder`, including the opt-in `local` destination/builder.
+  for `add --builder`, including the opt-in `local` destination and builder.
 - SSH hosts for `add`, using the shell's SSH completion helper and its
   configuration, including `user@host` prefixes.
 - Local paths for configuration, manifests, identity files, and install
@@ -478,10 +512,10 @@ Completion includes:
 
 Configured names refresh on each Tab press and respect `--config PATH` or
 `--config=PATH` before the cursor. Completion never builds, deploys, or
-connects to an SSH host. Missing or malformed deployment configuration
-produces no configured-name suggestions; flags still complete, and normal
-commands still report configuration errors. Package, binary, feature, and
-profile values are currently entered manually.
+connects to an SSH host. Missing or malformed configuration produces no
+configured-name suggestions; flags still complete, and normal commands still
+report configuration errors. Package, binary, feature, and profile values
+are entered manually.
 
 To save a script instead of generating it at every startup:
 
@@ -492,13 +526,15 @@ cargo deploy completions zsh > ~/.cargo-deploy.zsh
 
 Regenerate saved scripts after upgrading cargo-ssh-deploy. To try a local
 build before installing it, put `target/debug` on `PATH` and source
-`./target/debug/cargo-deploy completions bash` or `zsh` via process
+`./target/debug/cargo-deploy completions bash` or `zsh` through process
 substitution as above.
 
 ## Local and cross-compilation workflows
 
-To install the current project on the initiating machine as part of the
-same deployment, run:
+### Installing on the initiating machine
+
+To install the current project on the machine you run `cargo deploy` from,
+as part of the same deployment:
 
 ```sh
 cargo deploy add-local
@@ -506,22 +542,21 @@ cargo deploy add-local
 cargo deploy add-local --root ~/apps
 ```
 
-`add-local` works outside a Rust project, detects the local OS, architecture,
-and Rust host triple, and checks Cargo using `CARGO` when set. It enables the
-`[local]` stanza below without pinning a target: local installations continue
-to use the initiating machine's native toolchain. Missing Rust or Cargo emits
-a prerequisite warning without preventing registration. No software is
-installed during setup.
+`add-local` works outside a Rust project, detects the local OS,
+architecture, and Rust host triple, and checks Cargo using `CARGO` when set.
+It enables the `[local]` stanza without pinning a target, so local
+installations keep using the machine's native toolchain. Missing Rust or
+Cargo only warns. No software is installed during setup.
 
-The install root defaults to `~/.cargo`. An existing root is preserved unless
-`--root` is supplied; Cargo's environment/configuration install-root settings
-do not change this default. Rerunning the command is safe and re-enables a
-disabled stanza. Existing explicit builders or hosts named `local` must be
-renamed before enabling it. Configuration updates preserve other settings
-and use the same locking and atomic replacement as `add`. `--config` and
+The install root defaults to `~/.cargo`. An existing root is preserved
+unless `--root` is given, and Cargo's own environment and configuration
+install-root settings do not change this default. Rerunning the command is
+safe and re-enables a disabled stanza. Existing explicit builders or hosts
+named `local` must be renamed first. Updates preserve other settings and use
+the same locking and atomic replacement as `add`. `--config` and
 `--verbose` work before or after `add-local`.
 
-You can also edit the stanza directly:
+You can also write the stanza yourself:
 
 ```toml
 [local]
@@ -529,35 +564,42 @@ enabled = true
 # root = "~/.cargo"  # Executables go in ~/.cargo/bin.
 ```
 
-This runs `cargo install --path <selected-package-directory>` concurrently
-with the remote builders. It uses Cargo's installation tracking, so the
-package appears in `cargo install --list`. The configured `root` is passed
-explicitly as `--root`; it defaults to `~/.cargo` and takes precedence over
-Cargo's environment/configuration install-root settings. Relative roots
-are resolved from the invocation directory. `defaults.install-dir` does not
-affect this Cargo-managed installation.
+Enabling it creates a destination and builder named `local`. Those names
+must not already exist in `[hosts]` or `[builders]`, and other destinations
+cannot use this implicit builder. Groups can include `local`.
+
+The job runs `cargo install --path <selected-package-directory>`
+concurrently with the remote builders:
+
+- Cargo performs both the build and the installation, so the package
+  appears in `cargo install --list`. Replacement and tracking are Cargo's;
+  `--force` is not added.
+- `root` is passed as `--root` and takes precedence over Cargo's
+  environment and configuration install-root settings. Relative roots
+  resolve against the invocation directory. `defaults.install-dir` does not
+  apply.
+- Package, binary, feature, profile, and lockfile selections apply here too.
+  The job honors `CARGO`, uses the workspace's existing target cache, and
+  holds the same deployment lock as other local builders and cleanup.
+- Because one command builds and installs, a failure is reported as a failed
+  build with the local destination skipped.
+- A local failure does not cancel remote jobs and vice versa; the final
+  status is unsuccessful if either fails.
 
 With no selectors, `cargo deploy` includes `local`. Use `--host local` for
-only the local installation, or include `local` in a group. Explicit remote
-host/group selections exclude local installation unless they also select
-`local`. Disabling or omitting `[local]` preserves existing behavior; a
-configuration containing only `[local] enabled = true` also works.
+only the local installation, or include `local` in a group; any other
+explicit selection excludes it. Disabling or omitting `[local]` preserves
+existing behavior, and a configuration containing only
+`[local] enabled = true` works.
 
-Package, binary, feature, profile, and lockfile selections apply locally as
-well. The local job honors `CARGO`, uses the workspace's existing target
-cache, and holds the same deployment lock as other local builders and
-cleanup. Cargo handles replacement and tracking; `--force` is not added.
-A local failure does not cancel remote jobs, and remote failures do not
-cancel the local installation. The final status is unsuccessful if either
-fails. Because Cargo builds and installs in one command, a failure in that
-command is reported as a failed build with the local destination skipped.
+`--dry-run` previews the exact command and install paths; `list`,
+`--list-hosts`, `--list-builders`, `--check`, and `clean --host local` also
+recognize this destination. Cleanup removes its build cache while preserving
+installed binaries and Cargo's installation records.
 
-`--dry-run` previews the exact command and install paths without installing;
-`list`, `--list-hosts`, `--list-builders`, `--check`, and `clean --host local`
-also recognize this destination. Cleanup removes its build cache while
-preserving installed binaries and Cargo's installation records.
+### Building locally for remote destinations
 
-`host = "local"` bypasses SSH. A local builder builds in the workspace with
+`host = "local"` bypasses SSH. A local builder builds in the workspace using
 its existing Cargo target directory; a local destination installs on the
 initiating machine. Only the literal value `local` is treated this way;
 hostnames such as `localhost` use SSH.
@@ -574,7 +616,9 @@ builder = "native"
 # install-dir = "~/.cargo/bin"
 ```
 
-For cross-compilation, configure an already provisioned builder:
+### Cross-compiling
+
+Configure an already provisioned builder:
 
 ```toml
 [builders.arm-cross]
@@ -608,67 +652,26 @@ v2-project-<workspace-hash>-project-<builder-name-hash>/
     .deploy-owner        unique session token; rejects delayed old commands
 ```
 
-The hashes cover the canonical local workspace path and the builder name,
-so independent builders on one machine never share a cache. Moving a
-workspace or renaming a builder starts a new cache. Repeated deployments
-reuse Cargo's incremental artifacts, its registry caches, and rsync's
-incremental transfers.
+The hashes cover the canonical local workspace path and the builder name, so
+independent builders on one machine never share a cache. Moving a workspace
+or renaming a builder starts a new cache. Repeated deployments reuse Cargo's
+incremental artifacts, its registry caches, and rsync's incremental
+transfers.
 
 You can initiate deployments from any configured machine. Checkouts with
 identical absolute workspace paths and builder names share the builder's
 cache; different paths or builder names use separate caches. An active job
-protects its cache from synchronization or cleanup by any other initiator.
-A conflicting deployment reports `workspace locked`; retry after the active
-job finishes. Switching initiators after completion needs no lock cleanup.
-The initiating checkout supplies the sources, including uncommitted changes;
-deployment does not update the other machines' development checkouts.
+protects its cache from synchronization or cleanup by any other initiator: a
+conflicting deployment reports `workspace locked`, and you can retry once
+the active job finishes. Switching initiators after completion needs no lock
+cleanup. The initiating checkout supplies the sources, including uncommitted
+changes; deployment does not update the other machines' development
+checkouts.
 
-The `v2-` prefix separates these OS-managed locks from older versions' mkdir
-locks. The first deployment with this version rebuilds in the new cache;
-old caches and stale lock directories are left untouched and are not used.
-`clean` operates on the new cache layout only. Install the updated executable
-on each machine from which you initiate deployments. Older executables use
-the old caches and retain their old interruption behavior.
-
-### Cleaning build artifacts
-
-Build caches persist until explicitly cleaned; there is no automatic size
-limit or age-based eviction. Run cleanup from the workspace, or supply its
-manifest:
-
-```sh
-cargo deploy clean --dry-run
-cargo deploy clean
-cargo deploy clean --host m4
-cargo deploy clean --group linux
-cargo deploy clean --manifest-path ../my-app/Cargo.toml
-```
-
-With no selectors, cleanup covers the builders used by all configured
-destinations. `--host` and `--group` select destinations' builders, with
-shared builders cleaned once. Put these options after `clean`.
-`--config` and `--verbose` are also supported. `--dry-run` prints paths
-without deleting files or connecting to hosts; it does not measure sizes.
-
-Cleanup removes the entire selected workspace target cache, including all
-packages, profiles, and compilation targets. It preserves synchronized
-sources, installed executables, and Cargo's registry and Git caches. Local
-builders share the target directory reported by Cargo (including custom
-`CARGO_TARGET_DIR` settings); cleaning it also removes artifacts from your
-ordinary local builds. The target directory and deployment lock file
-remain locally. Remote source and workspace directories remain too.
-
-Cleanup uses the deployment locks: local cleanup waits for other local
-deployments, while a locked remote builder reports an error. Failures do
-not prevent cleanup of other selected builders, but the command exits
-unsuccessfully if any cleanup fails. An interrupted remote cleanup keeps its
-operation lock until the deletion process exits. Avoid running ordinary
-`cargo build` or `cargo clean` concurrently with this command; those commands
-do not honor the deployment lock.
-
-The next deployment rebuilds the removed artifacts. Cleanup covers only
-the current workspace path and configured builders; caches left by moved
-workspaces or renamed/removed builders still require manual cleanup.
+The `v2-` prefix separates these OS-managed locks from the mkdir locks used
+by earlier versions. The first deployment with this version rebuilds in the
+new cache; old caches and stale lock directories are left untouched and are
+not used. `clean` operates on the current layout only.
 
 ### Source synchronization
 
@@ -696,45 +699,84 @@ outside it are rejected. Local path dependencies outside the workspace,
 including transitive ones and workspace patches, are rejected before any
 remote work.
 
-Synchronization is not a filesystem snapshot: avoid editing sources during
-a deployment.
+Synchronization is not a filesystem snapshot: avoid editing sources during a
+deployment.
 
 ### Locking
 
 Remote jobs hold an OS file lock through synchronization, compilation, and
 artifact retrieval. Each operation also takes its own lock and verifies the
-job's unique session token. This protects against both orphaned work after
-a connection loss and delayed commands from an earlier deployment.
+job's unique session token. This protects against both orphaned work after a
+connection loss and delayed commands from an earlier deployment.
 
 If the coordinator exits or its SSH session closes, its reservation is
 released automatically. Any surviving synchronization, build, retrieval, or
-cleanup process retains an operation lock until it exits. A new deployment
-cannot take over while that work is active. No timestamp, timeout, or PID
-check is used to guess whether a lock is stale. A broken connection that has
-not yet been detected can still hold a live reservation.
+cleanup process retains an operation lock until it exits, and a new
+deployment cannot take over while that work is active. No timestamp,
+timeout, or PID check is used to guess whether a lock is stale, so a broken
+connection that has not been detected yet can still hold a live reservation.
 
 Lock files remain on disk; their existence does not mean the cache is
 locked. Never delete `.deploy-reservation` or `.deploy-operation` to unlock
 an active cache: replacing the inode would defeat OS locking. Keep build
-caches on a filesystem supporting `flock` semantics (ordinary local Linux
-and macOS filesystems do).
+caches on a filesystem with working `flock` semantics (ordinary local Linux
+and macOS filesystems qualify).
 
 Local builds sharing a target directory hold an OS file lock until their
 artifacts are snapshotted.
 
 ### Installation
 
-Remote artifacts are streamed over SSH to a local temporary directory
-while holding an operation lock. Each destination then receives the bytes
-over SSH into a unique temporary file in its install directory. The byte count is verified
-and permissions set before an atomic rename, so a failed transfer keeps the
-previous executable and running processes keep their old file. Local
-installation also stages in the destination directory.
+Remote artifacts are streamed over SSH to a local temporary directory while
+holding an operation lock. Each destination then receives the bytes over SSH
+into a unique temporary file in its install directory. The byte count is
+verified and permissions are set before an atomic rename, so a failed
+transfer keeps the previous executable and running processes keep their old
+file. Local installation also stages in the destination directory.
 
 Atomicity is per binary: when a package has several binaries, a destination
-can end up with some updated if a later one fails. Ordinary builder/host
-deployments do not touch Cargo's installation bookkeeping. The opt-in
+can end up with some updated if a later one fails. Ordinary builder and host
+deployments do not touch Cargo's installation bookkeeping; the opt-in
 `[local]` job delegates installation and bookkeeping to `cargo install`.
+
+### Cleaning build artifacts
+
+Build caches persist until explicitly cleaned; there is no size limit or
+age-based eviction. Run cleanup from the workspace, or supply its manifest:
+
+```sh
+cargo deploy clean --dry-run
+cargo deploy clean
+cargo deploy clean --host m4
+cargo deploy clean --group linux
+cargo deploy clean --manifest-path ../my-app/Cargo.toml
+```
+
+With no selectors, cleanup covers the builders used by all configured
+destinations. `--host` and `--group` select destinations' builders, and a
+shared builder is cleaned once. Put these options after `clean`; `--config`
+and `--verbose` are also accepted. `--dry-run` prints paths without deleting
+files or connecting to hosts, and does not measure sizes.
+
+Cleanup removes the entire selected workspace target cache, including all
+packages, profiles, and compilation targets. It preserves synchronized
+sources, installed executables, and Cargo's registry and Git caches. Local
+builders share the target directory reported by Cargo (including a custom
+`CARGO_TARGET_DIR`), so cleaning it also removes artifacts from your
+ordinary local builds; the target directory itself and the deployment lock
+file remain. Remote `source/` and workspace directories remain too.
+
+Cleanup uses the deployment locks: local cleanup waits for other local
+deployments, while a locked remote builder reports an error. A failure does
+not prevent cleanup of the other selected builders, but the command exits
+unsuccessfully if any cleanup fails. An interrupted remote cleanup keeps its
+operation lock until the deletion process exits. Avoid running ordinary
+`cargo build` or `cargo clean` concurrently with this command; those
+commands do not honor the deployment lock.
+
+The next deployment rebuilds the removed artifacts. Cleanup covers only the
+current workspace path and configured builders; caches left by moved
+workspaces or renamed and removed builders need manual cleanup.
 
 ## Troubleshooting
 
@@ -799,16 +841,16 @@ cargo test --workspace --all-features
 ```
 
 The test suite needs Python 3, Perl, rsync 3+, Git, and standard Unix
-utilities.
-Tests use isolated temporary directories and mock `ssh`, `rsync`, and `cargo`
-executables; no network hosts or SSH credentials are needed. Integration
-tests drive the command-line interface, use real rsync behind a mock
-transport, include real local Cargo builds and tracked installations, and
-verify terminal output in a pseudo-terminal. Lock tests cover killed
+utilities. Tests use isolated temporary directories and mock `ssh`, `rsync`,
+`cargo`, and `rustc` executables; no network hosts, SSH credentials, or
+installed Rust targets are required.
+
+Integration tests drive the command-line interface, use real rsync behind a
+mock transport, include real local Cargo builds and tracked installations,
+and verify terminal output in a pseudo-terminal. Lock tests cover killed
 coordinators, orphaned descendants, delayed commands, and safe cache reuse
-between initiators.
-Completion tests exercise Bash and Zsh, including real Tab insertion in a
-pseudo-terminal, when those shells are installed.
+between initiators. Completion tests exercise Bash and Zsh, including real
+Tab insertion in a pseudo-terminal, when those shells are installed.
 
 The behavioral specification is
 [spec/v1.txt](https://github.com/michael-grunder/cargo-deploy/blob/main/spec/v1.txt).
