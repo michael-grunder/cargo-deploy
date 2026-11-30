@@ -1,0 +1,598 @@
+#![warn(clippy::all, clippy::nursery, clippy::pedantic)]
+#![cfg(unix)]
+
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+struct Fixture {
+    _temporary: TempDir,
+    root: PathBuf,
+    project: PathBuf,
+    tools: PathBuf,
+    config: PathBuf,
+    log: PathBuf,
+    remotes: PathBuf,
+}
+
+impl Fixture {
+    fn new(configuration: &str) -> Self {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("spaces ' $;meta");
+        let project = root.join("project");
+        let tools = root.join("tools");
+        let config = root.join("config.toml");
+        let log = root.join("commands.jsonl");
+        let remotes = root.join("remotes");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::create_dir_all(&tools).unwrap();
+        fs::create_dir_all(&remotes).unwrap();
+        fs::write(project.join("Cargo.toml"), "[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n[features]\nextra=[]\n[[bin]]\nname='gated'\npath='src/main.rs'\nrequired-features=['extra']\n[[bin]]\nname='app'\npath='src/main.rs'\n").unwrap();
+        fs::write(project.join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs::write(&config, configuration).unwrap();
+        fs::write(&log, "").unwrap();
+        for name in ["cargo", "ssh", "scp", "rsync"] {
+            let file = tools.join(name);
+            fs::write(&file, include_str!("fixtures/tool.py")).unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        Self {
+            _temporary: temporary,
+            root,
+            project,
+            tools,
+            config,
+            log,
+            remotes,
+        }
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-deploy"));
+        let mut path = vec![self.tools.clone()];
+        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        command
+            .current_dir(&self.project)
+            .args(["deploy", "--config"])
+            .arg(&self.config)
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env("CARGO", self.tools.join("cargo"))
+            .env("REAL_CARGO", env!("CARGO"))
+            .env("REAL_RSYNC", executable("rsync"))
+            .env("MOCK_LOG", &self.log)
+            .env("MOCK_REMOTES", &self.remotes)
+            .env("NO_COLOR", "1")
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_BUILD_TARGET")
+            .env_remove("MOCK_BARRIER");
+        command
+    }
+
+    fn events(&self, tool: &str) -> Vec<Value> {
+        fs::read_to_string(&self.log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|value| value["tool"] == tool)
+            .collect()
+    }
+
+    fn output(&self, arguments: &[&str]) -> Output {
+        self.command().args(arguments).output().unwrap()
+    }
+
+    fn installed(&self, host: &str, bin: &str) -> PathBuf {
+        self.remotes.join(host).join("bin space ' $;meta").join(bin)
+    }
+}
+
+fn executable(name: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join(name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("tests require {name}"))
+}
+
+fn assert_ok(output: &Output) {
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+const REMOTE: &str = r#"
+[defaults]
+install-dir = "~/bin space ' $;meta"
+build-dir = "~/cache space ' $;meta"
+[builders.one]
+host = "builder1"
+[hosts.a]
+builder = "one"
+host = "dest1"
+[hosts.b]
+builder = "one"
+host = "dest2"
+[groups]
+both = ["a", "b"]
+"#;
+
+#[test]
+fn shares_build_syncs_worktree_preserves_cache_and_replaces_atomically() {
+    let fixture = Fixture::new(REMOTE);
+    fs::write(fixture.project.join("uncommitted.txt"), "current change")
+        .unwrap();
+    fs::write(fixture.project.join("deleted.txt"), "delete later").unwrap();
+    fs::create_dir(fixture.project.join("src/target")).unwrap();
+    fs::write(
+        fixture.project.join("src/target/mod.rs"),
+        "// source, not cache",
+    )
+    .unwrap();
+    fs::write(fixture.project.join(".gitignore"), "ignored.txt\n").unwrap();
+    fs::write(fixture.project.join("ignored.txt"), "ignore me").unwrap();
+    fs::write(fixture.project.join(".env"), "secret").unwrap();
+    for name in ["bracket[.txt", "question?.txt", "star*.txt", "slash\\.txt"] {
+        fs::write(fixture.project.join(name), name).unwrap();
+    }
+    assert_ok(&fixture.output(&["--host", "a", "--group", "both"]));
+    let builds = fixture
+        .events("cargo")
+        .into_iter()
+        .filter(|e| e["args"][0] == "build")
+        .count();
+    assert_eq!(builds, 1);
+    assert_eq!(fixture.events("scp").len(), 1);
+    for host in ["dest1", "dest2"] {
+        assert_eq!(
+            fs::read_to_string(fixture.installed(host, "app")).unwrap(),
+            "built on builder1\n"
+        );
+        assert!(!fixture.installed(host, "gated").exists());
+        assert_ne!(
+            fs::metadata(fixture.installed(host, "app"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o111,
+            0
+        );
+    }
+    let cache = fixture.remotes.join("builder1/cache space ' $;meta");
+    let project = fs::read_dir(cache).unwrap().next().unwrap().unwrap().path();
+    let source = project.join("source");
+    assert!(source.join("uncommitted.txt").exists());
+    assert!(source.join("src/target/mod.rs").exists());
+    assert!(!source.join("ignored.txt").exists());
+    assert!(!source.join(".env").exists());
+    for name in ["bracket[.txt", "question?.txt", "star*.txt", "slash\\.txt"] {
+        assert!(source.join(name).exists(), "{name}");
+    }
+    let old = fs::File::open(fixture.installed("dest1", "app")).unwrap();
+    fs::remove_file(fixture.project.join("deleted.txt")).unwrap();
+    fs::write(project.join("target/keep-this"), "cached").unwrap();
+    assert_ok(&fixture.output(&["--features", "extra"]));
+    assert!(!source.join("deleted.txt").exists());
+    assert!(project.join("target/keep-this").exists());
+    assert!(!project.join("lock").exists());
+    assert_eq!(std::io::read_to_string(old).unwrap(), "built on builder1\n");
+    assert!(fixture.installed("dest1", "gated").exists());
+}
+
+#[test]
+fn dry_run_has_no_remote_calls_or_lockfile_changes() {
+    let fixture = Fixture::new(REMOTE);
+    let output = fixture.output(&["--dry-run"]);
+    assert_ok(&output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "app",
+        "native",
+        "--locked",
+        "Sync:",
+        "Install a",
+        "Install b",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    for tool in ["ssh", "scp", "rsync"] {
+        assert_eq!(fixture.events(tool), Vec::<Value>::new());
+    }
+    assert!(!fixture.project.join("Cargo.lock").exists());
+    assert!(!fixture.project.join("target").exists());
+    assert!(fs::read_dir(&fixture.remotes).unwrap().next().is_none());
+    assert!(
+        fixture
+            .events("cargo")
+            .iter()
+            .all(|e| e["args"][0] != "build")
+    );
+}
+
+#[test]
+fn independent_builds_reach_barrier_before_either_finishes() {
+    let config = format!(
+        "{REMOTE}\n[builders.two]\nhost='builder2'\n[hosts.c]\nbuilder='two'\nhost='dest3'\n"
+    );
+    let fixture = Fixture::new(&config);
+    let (sender, receiver) = mpsc::channel();
+    let mut readers = Vec::new();
+    let mut releases = Vec::new();
+    for host in ["builder1", "builder2"] {
+        let ready = fixture.root.join(format!("{host}-ready"));
+        let release = fixture.root.join(format!("{host}-release"));
+        assert!(
+            Command::new("mkfifo")
+                .arg(&ready)
+                .arg(&release)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut ready = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(ready)
+            .unwrap();
+        releases.push(
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(release)
+                .unwrap(),
+        );
+        let sender = sender.clone();
+        readers.push(thread::spawn(move || {
+            let mut byte = [0];
+            ready.read_exact(&mut byte).unwrap();
+            sender.send(byte).unwrap();
+        }));
+    }
+    let mut child = fixture
+        .command()
+        .env("MOCK_BARRIER", &fixture.root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..2 {
+        if receiver.recv_timeout(Duration::from_secs(20)).is_err() {
+            child.kill().unwrap();
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "builders did not run concurrently: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    for mut release in releases {
+        release.write_all(b"G").unwrap();
+    }
+    for reader in readers {
+        reader.join().unwrap();
+    }
+    assert_ok(&child.wait_with_output().unwrap());
+    assert_eq!(
+        fixture
+            .events("cargo")
+            .iter()
+            .filter(|e| e["args"][0] == "build")
+            .count(),
+        2
+    );
+    assert!(fixture.installed("dest3", "app").exists());
+}
+
+#[test]
+fn build_failure_skips_only_its_destinations_and_releases_lock() {
+    let fixture = Fixture::new(&format!(
+        "{REMOTE}\n[builders.two]\nhost='builder2'\n[hosts.c]\nbuilder='two'\nhost='dest3'"
+    ));
+    let output = fixture
+        .command()
+        .env("FAIL_BUILD", "builder1")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("controlled compiler diagnostic"));
+    assert!(text.contains("2 skipped"));
+    assert!(fixture.installed("dest3", "app").exists());
+    assert!(!fixture.installed("dest1", "app").exists());
+    assert_ok(&fixture.output(&[]));
+}
+
+#[test]
+fn destination_failure_and_truncated_upload_preserve_previous_binary() {
+    let fixture = Fixture::new(REMOTE);
+    let destination = fixture.installed("dest1", "app");
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    fs::write(&destination, "old executable").unwrap();
+    for fault in ["FAIL_INSTALL", "TRUNCATE_INSTALL"] {
+        let output = fixture.command().env(fault, "dest1").output().unwrap();
+        assert!(!output.status.success());
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "old executable");
+        assert!(fixture.installed("dest2", "app").exists());
+        assert_eq!(
+            fs::read_dir(destination.parent().unwrap()).unwrap().count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn unknown_selection_and_invalid_global_config_fail_before_discovery() {
+    let fixture = Fixture::new(REMOTE);
+    assert!(!fixture.output(&["--host", "missing"]).status.success());
+    assert_eq!(fixture.events("cargo"), Vec::<Value>::new());
+    fs::write(
+        &fixture.config,
+        format!("{REMOTE}\n[hosts.unselected]\nbuilder='missing'"),
+    )
+    .unwrap();
+    assert!(!fixture.output(&["--host", "a"]).status.success());
+    assert_eq!(fixture.events("cargo"), Vec::<Value>::new());
+}
+
+#[test]
+fn local_builder_and_destination_use_no_remote_tools() {
+    let fixture = Fixture::new(
+        "[builders.local]\nhost='local'\n[hosts.here]\nbuilder='local'\nhost='local'\ninstall-dir='installed'",
+    );
+    let output = fixture.output(&[]);
+    assert_ok(&output);
+    assert!(fixture.project.join("installed/app").exists());
+    for tool in ["ssh", "scp", "rsync"] {
+        assert_eq!(fixture.events(tool), Vec::<Value>::new());
+    }
+    assert!(fixture.project.join("target/cache-marker").exists());
+}
+
+#[test]
+fn checks_and_listing_work_without_a_project() {
+    let fixture = Fixture::new(REMOTE);
+    let output = fixture
+        .command()
+        .current_dir(&fixture.root)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    assert_eq!(fixture.events("cargo"), Vec::<Value>::new());
+    let output = fixture
+        .command()
+        .current_dir(&fixture.root)
+        .args(["--list-hosts", "--list-builders"])
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("builder1")
+    );
+}
+
+#[test]
+fn required_features_and_external_dependencies_are_checked_before_remote_work()
+{
+    let fixture = Fixture::new(REMOTE);
+    let output = fixture.output(&["--dry-run", "--bin", "gated"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("requires features")
+    );
+    assert_ok(&fixture.output(&[
+        "--dry-run",
+        "--bin",
+        "gated",
+        "--all-features",
+    ]));
+    let external = fixture.root.join("outside");
+    fs::create_dir_all(external.join("src")).unwrap();
+    fs::write(
+        external.join("Cargo.toml"),
+        "[package]\nname='outside'\nversion='0.1.0'\n[workspace]",
+    )
+    .unwrap();
+    fs::write(external.join("src/lib.rs"), "").unwrap();
+    let mut manifest = fs::OpenOptions::new()
+        .append(true)
+        .open(fixture.project.join("Cargo.toml"))
+        .unwrap();
+    writeln!(manifest, "[dependencies]\noutside={{path='../outside'}}")
+        .unwrap();
+    let output = fixture.output(&["--dry-run"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("outside synchronized workspace")
+    );
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+}
+
+#[test]
+fn real_cargo_can_build_and_install_locally() {
+    let fixture = Fixture::new(
+        "[builders.local]\nhost='local'\n[hosts.here]\nbuilder='local'\nhost='local'\ninstall-dir='installed'",
+    );
+    let output = fixture
+        .command()
+        .env("CARGO", env!("CARGO"))
+        .args(["--unlocked", "--profile", "dev"])
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    assert!(
+        Command::new(fixture.project.join("installed/app"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+}
+
+#[test]
+fn virtual_workspace_requires_selection_and_member_manifest_selects_member() {
+    let fixture = Fixture::new(REMOTE);
+    let package =
+        fs::read_to_string(fixture.project.join("Cargo.toml")).unwrap();
+    for name in ["first", "second"] {
+        let directory = fixture.project.join(name);
+        fs::create_dir_all(directory.join("src")).unwrap();
+        fs::write(directory.join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs::write(
+            directory.join("Cargo.toml"),
+            package.replace("name='app'", &format!("name='{name}'")),
+        )
+        .unwrap();
+    }
+    fs::write(
+        fixture.project.join("Cargo.toml"),
+        "[workspace]\nmembers=['first','second']\nresolver='3'",
+    )
+    .unwrap();
+    let output = fixture.output(&["--dry-run"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("ambiguous virtual workspace")
+    );
+    assert_ok(&fixture.output(&["--dry-run", "-p", "first@0.1.0"]));
+    let output =
+        fixture.output(&["--dry-run", "--manifest-path", "second/Cargo.toml"]);
+    assert_ok(&output);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Package: second")
+    );
+}
+
+#[test]
+fn synchronization_and_retrieval_failures_skip_installations_but_allow_retry() {
+    let fixture = Fixture::new(REMOTE);
+    for fault in ["FAIL_SYNC", "FAIL_RETRIEVE"] {
+        let output = fixture.command().env(fault, "1").output().unwrap();
+        assert!(!output.status.success());
+        assert!(!fixture.installed("dest1", "app").exists());
+    }
+    assert_ok(&fixture.output(&[]));
+}
+
+#[test]
+fn uncertain_remote_build_completion_keeps_lock_and_blocks_resynchronization() {
+    let fixture = Fixture::new(REMOTE);
+    let output = fixture
+        .command()
+        .env("LOSE_BUILD", "builder1")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("retaining lock"));
+    let calls = fixture.events("rsync").len();
+    let retry = fixture.output(&[]);
+    assert!(!retry.status.success());
+    assert!(
+        String::from_utf8_lossy(&retry.stdout).contains("workspace locked")
+    );
+    assert_eq!(fixture.events("rsync").len(), calls);
+    assert!(!fixture.installed("dest1", "app").exists());
+}
+
+#[test]
+fn tracked_required_inputs_override_ignore_rules_but_secrets_do_not() {
+    let fixture = Fixture::new(REMOTE);
+    assert!(
+        Command::new("git")
+            .args(["-c", "init.templateDir=", "init", "--quiet"])
+            .arg(&fixture.project)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(
+        fixture.project.join(".gitignore"),
+        "src/main.rs\nignored.txt\n",
+    )
+    .unwrap();
+    fs::write(fixture.project.join(".env"), "tracked secret").unwrap();
+    fs::write(fixture.project.join("ignored.txt"), "ignored").unwrap();
+    assert!(
+        Command::new("git")
+            .current_dir(&fixture.project)
+            .args(["add", "-f", "src/main.rs", ".env"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_ok(&fixture.output(&[]));
+    let cache = fixture.remotes.join("builder1/cache space ' $;meta");
+    let source = fs::read_dir(cache)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("source");
+    assert!(source.join("src/main.rs").exists());
+    for excluded in [".git", ".env", "ignored.txt"] {
+        assert!(!source.join(excluded).exists());
+    }
+}
+
+#[test]
+fn ignored_required_inputs_and_external_symlinks_fail_before_sync() {
+    let fixture = Fixture::new(REMOTE);
+    fs::write(fixture.project.join(".gitignore"), "src/main.rs\n").unwrap();
+    let output = fixture.output(&["--dry-run"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("required build input")
+    );
+    fs::remove_file(fixture.project.join(".gitignore")).unwrap();
+    std::os::unix::fs::symlink(
+        &fixture.config,
+        fixture.project.join("external-link"),
+    )
+    .unwrap();
+    let output = fixture.output(&["--dry-run"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("source symlink"));
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+}
+
+#[test]
+fn real_compiler_failure_reports_readable_diagnostics_without_installation() {
+    let fixture = Fixture::new(
+        "[builders.local]\nhost='local'\n[hosts.here]\nbuilder='local'\nhost='local'\ninstall-dir='installed'",
+    );
+    fs::write(
+        fixture.project.join("src/main.rs"),
+        "fn main() { let x: u8 = \"wrong\"; }\n",
+    )
+    .unwrap();
+    let output = fixture
+        .command()
+        .env("CARGO", env!("CARGO"))
+        .args(["--unlocked", "--profile", "dev"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("mismatched types"), "{text}");
+    assert!(!text.contains("\"reason\":\"compiler-message\""));
+    assert!(!fixture.project.join("installed").exists());
+}

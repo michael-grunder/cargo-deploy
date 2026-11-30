@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Controlled external tools; SSH runs real POSIX scripts in isolated homes."""
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import select
+import shlex
+import subprocess
+import sys
+
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+host = os.environ.get('MOCK_HOST', 'local')
+with open(os.environ['MOCK_LOG'], 'a') as log:
+    log.write(json.dumps({'tool': name, 'args': args, 'host': host}) + '\n')
+
+if name == 'cargo':
+    if not args or args[0] not in ('build', 'zigbuild'):
+        os.execv(os.environ['REAL_CARGO'], [os.environ['REAL_CARGO']] + args)
+    if os.environ.get('MOCK_BARRIER'):
+        base = Path(os.environ['MOCK_BARRIER'])
+        release = os.open(base / (host + '-release'), os.O_RDWR)
+        with open(base / (host + '-ready'), 'wb', buffering=0) as ready:
+            ready.write(b'R')
+        assert select.select([release], [], [], 15)[0], 'barrier timed out'
+        assert os.read(release, 1) == b'G', 'build barrier was not released'
+        os.close(release)
+    if host == os.environ.get('FAIL_BUILD'):
+        print('controlled compiler diagnostic', file=sys.stderr)
+        sys.exit(42)
+    manifest = Path.cwd() / 'Cargo.toml'
+    if '--manifest-path' in args:
+        manifest = Path(args[args.index('--manifest-path') + 1]).resolve()
+    target = Path(os.environ.get('CARGO_TARGET_DIR', 'target'))
+    target.mkdir(parents=True, exist_ok=True)
+    (target / 'cache-marker').write_text('preserved')
+    bins = [args[i+1] for i, arg in enumerate(args) if arg == '--bin']
+    for binary in bins:
+        artifact = (target / ('unusual [artifact]*?\\ ' + binary)).resolve()
+        artifact.write_text('built on ' + host + '\n')
+        print(json.dumps({'reason': 'compiler-artifact',
+            'package_id': 'path+file://' + str(manifest.parent) + '#app@0.1.0',
+            'manifest_path': str(manifest),
+            'target': {'kind':['bin'], 'crate_types':['bin'], 'name':binary,
+                'src_path':str(manifest.parent / 'src/main.rs'), 'edition':'2024',
+                'doc':True, 'doctest':False, 'test':True},
+            'profile': {'opt_level':'3', 'debuginfo':0, 'debug_assertions':False,
+                'overflow_checks':False, 'test':False},
+            'features':[], 'filenames':[str(artifact)],
+            'executable':str(artifact), 'fresh':False}))
+    sys.exit(0)
+
+if name == 'ssh':
+    separator = args.index('--')
+    host = args[separator+1]
+    script = args[separator+2]
+    if host == os.environ.get('FAIL_SSH'):
+        print('controlled SSH failure', file=sys.stderr)
+        sys.exit(255)
+    if host == os.environ.get('LOSE_BUILD') and '--message-format' in script:
+        print('controlled lost build connection', file=sys.stderr)
+        sys.exit(255)
+    home = Path(os.environ['MOCK_REMOTES']) / host
+    home.mkdir(parents=True, exist_ok=True)
+    os.environ['HOME'] = str(home)
+    os.environ['MOCK_HOST'] = host
+    # Keep mock Cargo first even when the machine has a real CARGO_HOME.
+    os.environ['CARGO_HOME'] = str(home / '.cargo')
+    if host == os.environ.get('FAIL_INSTALL') and 'mktemp' in script:
+        print('controlled destination failure', file=sys.stderr)
+        sys.exit(1)
+    if host == os.environ.get('TRUNCATE_INSTALL') and 'mktemp' in script:
+        data = sys.stdin.buffer.read()
+        sys.exit(subprocess.run(['sh', '-c', script], input=data[:1], cwd=home).returncode)
+    os.chdir(home)
+    os.execvp('sh', ['sh', '-c', script])
+
+if name == 'rsync':
+    if os.environ.get('MOCK_RSYNC_SERVER'):
+        if os.environ.get('FAIL_SYNC'):
+            print('controlled rsync failure', file=sys.stderr)
+            sys.exit(23)
+        os.execv(os.environ['REAL_RSYNC'], [os.environ['REAL_RSYNC']] + args)
+    if '--version' in args:
+        print('rsync version 3.2.7 protocol version 31')
+        sys.exit(0)
+    # Keep real rsync's filters, deletion, symlink handling, and incremental copy.
+    # Only replace transport with a local destination in the fake remote home.
+    destination = args[-1].split(':', 1)[1]
+    forwarded = []
+    index = 0
+    while index < len(args) - 1:
+        if args[index] in ('-e', '--rsync-path'):
+            index += 2
+        elif args[index] == '--protect-args':
+            index += 1
+        else:
+            forwarded.append(args[index])
+            index += 1
+    server = args[args.index('--rsync-path') + 1]
+    os.environ['MOCK_RSYNC_SERVER'] = '1'
+    os.execvp('sh', ['sh', '-c', server + ' ' + shlex.join(forwarded + [destination])])
+
+if name == 'scp':
+    if os.environ.get('FAIL_RETRIEVE'):
+        print('controlled retrieval failure', file=sys.stderr)
+        sys.exit(1)
+    shutil.copyfile(re.sub(r'\\(.)', r'\1', args[-2].split(':', 1)[1]), args[-1])
+    sys.exit(0)
+
+raise RuntimeError('unknown mock: ' + name)

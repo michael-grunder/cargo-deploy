@@ -1,0 +1,37 @@
+[defaults]
+install-dir = "~/.local/bin"
+build-dir = "~/.cache/cargo-deploy"
+profile = "release"
+locked = true
+
+[builders.linux-x86]
+host = "hydra"
+target = "x86_64-unknown-linux-gnu"
+
+[builders.linux-arm]
+host = "pi"
+target = "aarch64-unknown-linux-gnu"
+
+[builders.macos-arm]
+host = "m4"
+target = "aarch64-apple-darwin"
+
+[hosts.hydra]
+builder = "linux-x86"
+
+[hosts.cthulhu]
+builder = "linux-x86"
+
+[hosts.pi]
+builder = "linux-arm"
+
+[hosts.m4]
+builder = "macos-arm"
+
+[hosts.m1]
+builder = "macos-arm"
+
+[groups]
+linux = ["hydra", "cthulhu", "pi"]
+macos = ["m4", "m1"]
+desktop = ["hydra", "cthulhu", "m4", "m1"]
