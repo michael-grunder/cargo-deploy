@@ -19,8 +19,8 @@ const SSH_OPTIONS: &[&str] = &[
     "-oServerAliveCountMax=3",
 ];
 
-/// Add rustup's usual location without sourcing arbitrary interactive scripts.
-pub const CARGO_PATH: &str = "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH;";
+/// Include Homebrew rustup as a fallback without changing toolchain precedence.
+pub const CARGO_PATH: &str = "PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH:/opt/homebrew/opt/rustup/bin:/usr/local/opt/rustup/bin\"; export PATH;";
 
 /// Where a builder runs or a destination installs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +150,40 @@ pub fn words(values: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_path_keeps_existing_tools_ahead_of_homebrew_rustup() {
+        for cargo_home in [None, Some(""), Some("/custom cargo ' $;home")] {
+            let mut command = Command::new("/bin/sh");
+            command
+                .env("HOME", "/remote home")
+                .env("PATH", "/existing tools:/usr/bin:/bin")
+                .env_remove("CARGO_HOME");
+            if let Some(home) = cargo_home {
+                command.env("CARGO_HOME", home);
+            }
+            let output = command
+                .args([
+                    "-eu",
+                    "-c",
+                    &format!(
+                        "{CARGO_PATH} exec /bin/sh -c 'printf %s \"$PATH\"'"
+                    ),
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let cargo_home = cargo_home
+                .filter(|home| !home.is_empty())
+                .unwrap_or("/remote home/.cargo");
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!(
+                    "{cargo_home}/bin:/remote home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/existing tools:/usr/bin:/bin:/opt/homebrew/opt/rustup/bin:/usr/local/opt/rustup/bin"
+                )
+            );
+        }
+    }
 
     #[cfg(unix)]
     #[test]

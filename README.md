@@ -486,9 +486,12 @@ bookkeeping is not touched.
   cannot prompt for passwords or new host keys.
 - **Cargo or rsync not found over SSH:** remote commands prepend
   `${CARGO_HOME:-$HOME/.cargo}/bin`, `~/.local/bin`, `/opt/homebrew/bin`,
-  and `/usr/local/bin` to `PATH`, but do not source interactive shell
-  startup files. Configure the noninteractive `PATH`, or give `command` an
-  absolute executable path. macOS's bundled rsync is sufficient.
+  and `/usr/local/bin` to `PATH`, then append Homebrew's rustup locations
+  (`/opt/homebrew/opt/rustup/bin` and `/usr/local/opt/rustup/bin`) as
+  fallbacks. This applies to registration, checks, and builds without
+  sourcing interactive shell startup files. For other toolchain locations,
+  configure the noninteractive `PATH` so both Cargo and rustc are available.
+  macOS's bundled rsync is sufficient.
 - **Missing target or linker:** `--check` verifies that each configured
   target has an installed `libcore`. Install targets and toolchain
   prerequisites yourself; custom build tools may need more.

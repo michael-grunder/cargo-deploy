@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Find Homebrew-installed rustup in noninteractive SSH sessions when
+  registering hosts, checking prerequisites, and building, without
+  overriding toolchains already on the remote PATH.
+
 ## [0.1.1] - 2026-11-29
 
 ### Fixed
