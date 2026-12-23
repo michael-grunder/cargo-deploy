@@ -1328,6 +1328,22 @@ fn tracked_required_inputs_override_ignore_rules_but_secrets_do_not() {
 }
 
 #[test]
+fn ignored_lockfile_syncs_only_at_the_workspace_root() {
+    let fixture = Fixture::new(REMOTE);
+    fs::write(fixture.project.join(".gitignore"), "Cargo.lock\n").unwrap();
+    fs::write(fixture.project.join("Cargo.lock"), "version = 4\n").unwrap();
+    fs::write(fixture.project.join("src/Cargo.lock"), "ignored").unwrap();
+
+    assert_ok(&fixture.output(&[]));
+    let source = remote_workspace(&fixture, "builder1").join("source");
+    assert_eq!(
+        fs::read_to_string(source.join("Cargo.lock")).unwrap(),
+        "version = 4\n"
+    );
+    assert!(!source.join("src/Cargo.lock").exists());
+}
+
+#[test]
 fn ignored_required_inputs_and_external_symlinks_fail_before_sync() {
     let fixture = Fixture::new(REMOTE);
     fs::write(fixture.project.join(".gitignore"), "src/main.rs\n").unwrap();

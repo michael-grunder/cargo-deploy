@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Sync the workspace's `Cargo.lock` even when ignored and untracked so
+  remote `--locked` builds use the same dependencies as local builds.
 - Release remote workspace locks automatically when their owning processes
   exit, allowing deployments from different initiating machines without
   abandoned mkdir locks. Surviving remote operations remain protected and

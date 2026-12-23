@@ -592,8 +592,9 @@ workspaces or renamed/removed builders still require manual cleanup.
 ### Source synchronization
 
 Source selection honors `.gitignore`, `.ignore`, and Git's ignore settings.
-Files tracked by Git are included despite ignore rules. Untracked, unignored
-files are included too; Git is not required.
+Files tracked by Git and the workspace root's `Cargo.lock` are included
+even if ignored. Untracked, unignored files are included too. Git is
+optional.
 
 The following are always excluded, even if tracked:
 
@@ -671,9 +672,10 @@ deployments do not touch Cargo's installation bookkeeping. The opt-in
 - **Missing target or linker:** `--check` verifies that each configured
   target has an installed `libcore`. Install targets and toolchain
   prerequisites yourself; custom build tools may need more.
-- **Lockfile error:** `--locked` is the default. Update `Cargo.lock`
-  locally, or pass `--unlocked`. Lockfile changes made on a builder stay
-  there.
+- **Lockfile error:** `--locked` is the default. Run `cargo build` locally
+  to create or update the workspace's `Cargo.lock`, then retry deployment.
+  `cargo deploy clean` only removes build artifacts. Use `--unlocked` to
+  let builders change their own copies of the lockfile.
 - **Workspace locked:** another deployment or surviving remote operation
   still holds an OS lock. Let it finish, or stop that operation before
   retrying. Locks release when the owning processes exit; persistent lock

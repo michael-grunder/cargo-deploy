@@ -22,9 +22,11 @@ impl Sources {
         let root = &project.root;
         let target = &project.target_dir;
         let mut paths = walk(root, target)?;
-        // Git's tracked files take precedence over ignore rules, but never
-        // over the secret and cache exclusions.
-        for path in tracked_files(root)? {
+        // Cargo uses the workspace lockfile even when Git ignores it.
+        // Keep secret and cache exclusions in force for both overrides.
+        let mut overrides = tracked_files(root)?;
+        overrides.push(root.join("Cargo.lock"));
+        for path in overrides {
             if fs::symlink_metadata(&path).is_ok()
                 && !excluded(&path, root, target)
             {
