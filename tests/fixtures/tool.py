@@ -24,11 +24,22 @@ if name == 'uname':
     sys.exit(0)
 
 if name == 'rustc':
-    if (host != 'local' or os.environ.get('MOCK_LOCAL_PROBE')) and args == ['-vV']:
-        target = os.environ.get('MOCK_RUST_TARGET', 'x86_64-unknown-linux-gnu')
-        if target == 'none':
+    mocked = host != 'local' or os.environ.get('MOCK_LOCAL_PROBE')
+    native = os.environ.get('MOCK_RUST_TARGET', 'x86_64-unknown-linux-gnu')
+    if mocked and args == ['-vV']:
+        if native == 'none':
             sys.exit(1)
-        print('rustc 1.100.0\nhost: ' + target)
+        print('rustc 1.100.0\nhost: ' + native)
+        sys.exit(0)
+    if mocked and args[:2] == ['--print', 'target-libdir']:
+        # Answer from the mocked toolchain so target checks never depend on
+        # which targets the developer's real rustc happens to have installed.
+        target = args[args.index('--target') + 1] if '--target' in args else native
+        libdir = Path(os.environ['MOCK_REMOTES']) / host / 'rustlib' / target / 'lib'
+        if target == native:
+            libdir.mkdir(parents=True, exist_ok=True)
+            (libdir / 'libcore-mock.rlib').write_text('mock')
+        print(libdir)
         sys.exit(0)
     os.execv(os.environ['REAL_RUSTC'], [os.environ['REAL_RUSTC']] + args)
 

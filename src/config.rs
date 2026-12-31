@@ -9,6 +9,9 @@ use serde::Deserialize;
 
 use crate::remote::{LOCAL, Location};
 
+/// The build program assumed when a builder configures no `command`.
+const CARGO: &str = "cargo";
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -93,7 +96,16 @@ impl Builder {
     pub fn command(&self) -> Vec<String> {
         self.command
             .clone()
-            .unwrap_or_else(|| vec!["cargo".into(), "build".into()])
+            .unwrap_or_else(|| vec![CARGO.into(), "build".into()])
+    }
+
+    /// The executable that runs the build; validation rejects an empty
+    /// `command`, so a configured one always has a program.
+    pub fn program(&self) -> &str {
+        self.command
+            .as_ref()
+            .and_then(|command| command.first())
+            .map_or(CARGO, String::as_str)
     }
 }
 
@@ -224,8 +236,8 @@ impl Config {
 
     /// Resolve the local shortcut into ordinary selectable names, so checks,
     /// listing, groups, and cleanup use the same configuration as deployment.
+    /// `validate` checks `local.root` itself, including when disabled.
     fn expand_local(&mut self) -> Result<()> {
-        validate_path(&self.local.root).context("local: root")?;
         if !self.local.enabled {
             return Ok(());
         }

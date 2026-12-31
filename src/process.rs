@@ -132,8 +132,8 @@ fn read_stderr(
                 current.clear();
                 after_cr = true;
                 on_stderr(&text);
-                pending_cr =
-                    (!progress::is_transient_progress(&text)).then_some(text);
+                pending_cr = (!progress::parse::is_transient_progress(&text))
+                    .then_some(text);
             } else {
                 if after_cr {
                     after_cr = false;
@@ -147,7 +147,7 @@ fn read_stderr(
     if !current.is_empty() {
         let text = String::from_utf8_lossy(&current);
         on_stderr(&text);
-        if !progress::is_transient_progress(&text) {
+        if !progress::parse::is_transient_progress(&text) {
             record_stderr_line(&mut saved, &text, verbose);
         }
     } else if let Some(line) = pending_cr.take() {

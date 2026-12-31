@@ -149,6 +149,7 @@ fn worker(
     if job.operation == Operation::CargoInstall {
         return install_local_package(job, project, verbose, progress);
     }
+    // The snapshot directory must outlive every installation from it.
     let (_snapshots, artifacts) =
         match build(job, project, sources, verbose, progress) {
             Ok(result) => result,
@@ -162,50 +163,67 @@ fn worker(
         builds_ok: 1,
         ..Summary::default()
     };
-    for (chunk_index, destinations) in
+    for (first, destinations) in
         job.destinations.chunks(INSTALL_FAN_OUT).enumerate()
     {
-        let base_index = chunk_index * INSTALL_FAN_OUT;
-        thread::scope(|scope| {
-            // Spawn the bounded batch before waiting for any installation.
-            #[expect(clippy::needless_collect)]
-            let workers: Vec<_> = destinations
-                .iter()
-                .enumerate()
-                .map(|(offset, destination)| {
-                    let artifacts = &artifacts;
-                    let dest_index = base_index + offset;
-                    scope.spawn(move || {
-                        install_all(
-                            destination,
-                            dest_index,
-                            artifacts,
-                            verbose,
-                            progress,
-                        )
-                    })
+        summary += install_batch(
+            destinations,
+            first * INSTALL_FAN_OUT,
+            &artifacts,
+            verbose,
+            progress,
+        );
+    }
+    summary
+}
+
+/// Install concurrently on one bounded batch of destinations. `first` is the
+/// batch's offset within the job, which identifies each destination's row.
+fn install_batch(
+    destinations: &[Destination],
+    first: usize,
+    artifacts: &Artifacts,
+    verbose: bool,
+    progress: &JobProgress,
+) -> Summary {
+    let mut summary = Summary::default();
+    thread::scope(|scope| {
+        // Spawn the whole batch before waiting for any installation.
+        #[expect(clippy::needless_collect)]
+        let workers: Vec<_> = destinations
+            .iter()
+            .enumerate()
+            .map(|(offset, destination)| {
+                scope.spawn(move || {
+                    install_all(
+                        destination,
+                        first + offset,
+                        artifacts,
+                        verbose,
+                        progress,
+                    )
                 })
-                .collect();
-            for (offset, (worker, destination)) in
-                workers.into_iter().zip(destinations).enumerate()
-            {
-                let dest_index = base_index + offset;
-                let result = worker.join().unwrap_or_else(|_| {
-                    Err(anyhow::anyhow!("installation worker panicked"))
-                });
-                if let Err(error) = result {
+            })
+            .collect();
+        for (offset, (worker, destination)) in
+            workers.into_iter().zip(destinations).enumerate()
+        {
+            let result = worker.join().unwrap_or_else(|_| {
+                Err(anyhow::anyhow!("installation worker panicked"))
+            });
+            match result {
+                Ok(()) => summary.installed += 1,
+                Err(error) => {
                     summary.failed += 1;
                     progress.install_failed(
-                        dest_index,
+                        first + offset,
                         &destination.name,
                         &error,
                     );
-                } else {
-                    summary.installed += 1;
                 }
             }
-        });
-    }
+        }
+    });
     summary
 }
 
@@ -218,6 +236,15 @@ fn install_local_package(
     progress: &JobProgress,
 ) -> Summary {
     let start = Instant::now();
+    // Configuration reserves the implicit local builder for the single
+    // destination named `local`, so this job installs exactly once.
+    let [destination] = job.destinations.as_slice() else {
+        let error = anyhow::anyhow!(
+            "local installation expects exactly one destination"
+        );
+        progress.build_failed(&error);
+        return Summary::build_failed(job);
+    };
     let result = (|| -> Result<PathBuf> {
         progress.locking_local();
         let _lock = lock_local(&project.target_dir)?;
@@ -245,7 +272,7 @@ fn install_local_package(
             |line| progress.cargo_stderr(line),
         )
         .context("local cargo install")?;
-        job.destinations[0]
+        destination
             .directory
             .clone()
             .context("missing local installation directory")
@@ -258,7 +285,6 @@ fn install_local_package(
         }
     };
     progress.built(start.elapsed(), 1);
-    let destination = &job.destinations[0];
     for binary in &project.bins {
         progress.installed_binary(&destination.name, &directory.join(binary));
     }
@@ -398,7 +424,7 @@ fn build_remote(
         Some(progress.clone()),
     )?;
     progress.syncing(&remote.host);
-    sync(job, &lock, project, sources, verbose)?;
+    sync(job, remote, &lock, project, sources, verbose)?;
     progress.building();
     let source = lock.directory.join("source");
     let manifest = source.join(project.manifest.strip_prefix(&project.root)?);
@@ -510,8 +536,10 @@ pub fn clean_remote(
     lock.release()
 }
 
+/// Replace the builder's `source/` tree with the current workspace.
 fn sync(
     job: &Job,
+    remote: &Remote,
     lock: &RemoteLock,
     project: &Project,
     sources: &Sources,
@@ -530,17 +558,12 @@ fn sync(
         .arg("--filter")
         .arg(format!("merge {}", filter.path().display()))
         .arg("-e")
-        .arg(match &job.location {
-            Location::Remote(remote) => remote.rsync_shell()?,
-            Location::Local => {
-                anyhow::bail!("cannot synchronize a local builder")
-            }
-        })
+        .arg(remote.rsync_shell()?)
         .arg("--rsync-path")
         .arg(format!("sh -c {} sh", remote::quote(&server)))
         .arg("--")
         .arg(project.root.join(""))
-        .arg(format!("{}:./", job.location));
+        .arg(format!("{}:./", remote.host));
     process::output(&mut command, verbose)
         .with_context(|| format!("synchronize builder {}", job.name))?;
     Ok(())

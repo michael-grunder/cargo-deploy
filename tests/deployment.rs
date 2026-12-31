@@ -959,6 +959,23 @@ fn checks_and_listing_work_without_a_project() {
 }
 
 #[test]
+fn check_reports_a_rust_target_missing_from_the_builder_toolchain() {
+    let fixture = Fixture::new(
+        "[builders.one]\nhost='builder1'\ntarget='aarch64-unknown-none'\n[hosts.a]\nbuilder='one'",
+    );
+    let output = fixture.output(&["--check"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("Rust target aarch64-unknown-none is not installed")
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("1 environment checks failed")
+    );
+}
+
+#[test]
 fn required_features_and_external_dependencies_are_checked_before_remote_work()
 {
     let fixture = Fixture::new(REMOTE);
@@ -1530,7 +1547,8 @@ fn add_failures_never_replace_config_or_contact_hosts_for_invalid_input() {
         vec!["add", "one", "two", "--name", "shared"],
         vec!["add", "good", "local"],
         vec!["add", "good", "--identity-file", "missing-key"],
-        vec!["add", "a"],
+        vec!["add", "one"],
+        vec!["add", "host", "--force", "--builder", "missing"],
         vec!["add", "host", "--builder", "missing"],
         vec!["--dry-run", "add", "host"],
     ] {
@@ -1589,6 +1607,134 @@ fn add_respects_config_after_subcommand_and_failed_connect_creates_nothing() {
         .unwrap();
     assert_ok(&output);
     assert!(new_config.exists());
+}
+
+#[test]
+fn add_skips_existing_destinations_without_connecting_or_writing() {
+    let fixture = Fixture::new(REMOTE);
+    for arguments in [
+        vec!["add", "a", "b", "a"],
+        vec!["add", "different-host", "--name", "a"],
+    ] {
+        let output = fixture.output(&arguments);
+        assert_ok(&output);
+        let warning = String::from_utf8_lossy(&output.stderr);
+        assert!(warning.contains("already exists; skipping"), "{warning}");
+        assert!(warning.contains("--force"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("ADDED"));
+        assert_eq!(fs::read_to_string(&fixture.config).unwrap(), REMOTE);
+    }
+    assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+    assert!(!fixture.config.with_extension("toml.lock").exists());
+
+    let output = fixture.output(&["add", "mini", "a", "hydra"]);
+    assert_ok(&output);
+    assert_eq!(fixture.events("ssh").len(), 2);
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    let original: toml::Value = toml::from_str(REMOTE).unwrap();
+    for host in ["a", "b"] {
+        assert_eq!(config["hosts"][host], original["hosts"][host]);
+    }
+    for host in ["mini", "hydra"] {
+        assert_eq!(config["hosts"][host]["host"].as_str(), Some(host));
+    }
+}
+
+#[test]
+fn add_force_replaces_native_entries_and_preserves_unrelated_settings() {
+    let original = format!(
+        "# keep this comment\n{REMOTE}\n[hosts.one]\nhost='old'\nbuilder='one'\ninstall-dir='~/custom'\n"
+    );
+    let fixture = Fixture::new(&original);
+    let output = fixture
+        .command()
+        .args(["add", "new-host", "--name", "one", "--force"])
+        .env("MOCK_RUST_TARGET", "x86_64-unknown-linux-gnu")
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let text = fs::read_to_string(&fixture.config).unwrap();
+    assert!(text.contains("# keep this comment"));
+    let config: toml::Value = toml::from_str(&text).unwrap();
+    let original: toml::Value = toml::from_str(&original).unwrap();
+    for section in ["hosts", "builders"] {
+        assert_eq!(config[section]["one"]["host"].as_str(), Some("new-host"));
+    }
+    assert!(config["hosts"]["one"].get("install-dir").is_none());
+    assert!(config["builders"]["one"].get("build-dir").is_none());
+    assert_eq!(
+        config["builders"]["one"]["target"].as_str(),
+        Some("x86_64-unknown-linux-gnu")
+    );
+    for host in ["a", "b"] {
+        assert_eq!(config["hosts"][host], original["hosts"][host]);
+    }
+    assert_eq!(config["groups"], original["groups"]);
+    assert_eq!(fixture.events("ssh").len(), 1);
+}
+
+#[test]
+fn add_force_with_explicit_builder_preserves_builders_and_deduplicates() {
+    let fixture = Fixture::new(REMOTE);
+    assert_ok(&fixture.output(&[
+        "add",
+        "a",
+        "a",
+        "mini",
+        "--force",
+        "--builder",
+        "one",
+    ]));
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    let original: toml::Value = toml::from_str(REMOTE).unwrap();
+    assert_eq!(config["builders"], original["builders"]);
+    assert_eq!(config["hosts"]["b"], original["hosts"]["b"]);
+    assert_eq!(config["groups"], original["groups"]);
+    for host in ["a", "mini"] {
+        assert_eq!(config["hosts"][host]["host"].as_str(), Some(host));
+        assert_eq!(config["hosts"][host]["builder"].as_str(), Some("one"));
+        assert!(config["hosts"][host].get("install-dir").is_none());
+    }
+    assert_eq!(fixture.events("ssh").len(), 2);
+}
+
+#[test]
+fn add_force_preserves_existing_entries_when_probing_fails() {
+    let fixture = Fixture::new(REMOTE);
+    for (variable, succeeds) in [("FAIL_SSH", true), ("FAIL_PROBE", false)] {
+        let output = fixture
+            .command()
+            .args(["add", "a", "--force"])
+            .env(variable, "a")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), succeeds);
+        assert_eq!(fs::read_to_string(&fixture.config).unwrap(), REMOTE);
+    }
+}
+
+#[test]
+fn add_force_handles_builder_collisions_but_protects_implicit_local() {
+    let fixture = Fixture::new(REMOTE);
+    assert_ok(&fixture.output(&["add", "one", "--force"]));
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+    assert_eq!(config["builders"]["one"]["host"].as_str(), Some("one"));
+    assert_eq!(config["hosts"]["one"]["builder"].as_str(), Some("one"));
+
+    let local = "[local]\nenabled=true\n";
+    fs::write(&fixture.config, local).unwrap();
+    let calls = fixture.events("ssh").len();
+    for arguments in [
+        vec!["add", "remote", "--name", "local", "--force"],
+        vec!["add", "remote", "--builder", "local", "--force"],
+    ] {
+        assert!(!fixture.output(&arguments).status.success());
+        assert_eq!(fs::read_to_string(&fixture.config).unwrap(), local);
+    }
+    assert_eq!(fixture.events("ssh").len(), calls);
 }
 
 #[test]
@@ -1835,6 +1981,124 @@ fn list_handles_an_empty_config_and_rejects_malformed_config() {
         String::from_utf8_lossy(&output.stderr).contains("unknown builder")
     );
     assert_eq!(fixture.events("ssh"), Vec::<Value>::new());
+}
+
+#[test]
+fn listing_missing_or_empty_config_succeeds_with_registration_hint() {
+    let fixture = Fixture::new("");
+    for missing in [false, true] {
+        if missing {
+            fs::remove_file(&fixture.config).unwrap();
+        }
+        for args in [
+            vec!["list"],
+            vec!["--list-hosts"],
+            vec!["--list-builders"],
+            vec!["--list-hosts", "--list-builders"],
+        ] {
+            let output = fixture
+                .command()
+                .current_dir(&fixture.root)
+                .env_remove("NO_COLOR")
+                .args(args)
+                .output()
+                .unwrap();
+            assert_ok(&output);
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains("No targets configured."));
+            assert!(text.contains("cargo deploy add <SSH-HOST>..."));
+            assert!(!text.contains('\x1b'));
+            assert_eq!(output.stderr, Vec::<u8>::new());
+        }
+        assert!(
+            !fixture
+                .output(&["--list-hosts", "--host", "unknown"])
+                .status
+                .success()
+        );
+    }
+    assert!(!fixture.config.exists());
+    assert_eq!(fs::read_to_string(&fixture.log).unwrap(), "");
+    assert!(!fixture.output(&["--dry-run"]).status.success());
+}
+
+#[test]
+fn listing_missing_default_config_succeeds_without_creating_it() {
+    let temporary = tempfile::tempdir().unwrap();
+    for xdg in [Some("xdg"), None] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-deploy"));
+        command.arg("list").env("HOME", temporary.path());
+        if let Some(xdg) = xdg {
+            command.env("XDG_CONFIG_HOME", temporary.path().join(xdg));
+        } else {
+            command.env_remove("XDG_CONFIG_HOME");
+        }
+        let output = command.output().unwrap();
+        assert_ok(&output);
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("cargo deploy add <SSH-HOST>...")
+        );
+        assert_eq!(output.stderr, Vec::<u8>::new());
+    }
+    assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn listing_rejects_invalid_and_unreadable_configuration() {
+    let fixture = Fixture::new("[invalid toml");
+    for args in ["list", "--list-hosts", "--list-builders"] {
+        let output = fixture.output(&[args]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("parse configuration")
+        );
+    }
+    fs::remove_file(&fixture.config).unwrap();
+    // A directory produces a read error even when tests run as root.
+    fs::create_dir(&fixture.config).unwrap();
+    for args in ["list", "--list-hosts", "--list-builders"] {
+        let output = fixture.output(&[args]);
+        assert!(!output.status.success());
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains("read configuration"));
+        assert!(text.contains(fixture.config.to_str().unwrap()));
+        assert_eq!(output.stdout, Vec::<u8>::new());
+    }
+    assert_eq!(fs::read_to_string(&fixture.log).unwrap(), "");
+}
+
+#[test]
+fn empty_listing_notice_is_yellow_only_when_color_is_enabled() {
+    let fixture = Fixture::new("");
+    for missing in [false, true] {
+        if missing {
+            fs::remove_file(&fixture.config).unwrap();
+        }
+        for (term, no_color) in [
+            ("xterm-256color", false),
+            ("xterm-256color", true),
+            ("dumb", false),
+        ] {
+            let mut command = fixture.pty_command(&["list"]);
+            command.env("TERM", term);
+            if no_color {
+                command.env("NO_COLOR", "");
+            }
+            let output = command.output().unwrap();
+            assert_ok(&output);
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains("No targets configured."));
+            assert!(text.contains("cargo deploy add <SSH-HOST>..."));
+            let colored = term != "dumb" && !no_color;
+            assert_eq!(
+                text.contains("\x1b[33mNo targets configured."),
+                colored
+            );
+            assert_eq!(text.contains('\x1b'), colored);
+        }
+    }
 }
 
 #[test]

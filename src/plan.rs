@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::{Path, PathBuf},
 };
 
@@ -10,7 +10,7 @@ use crate::{
     config::{self, Config},
     install, output,
     project::{Project, project_id},
-    remote::{self, Location},
+    remote::{self, LOCAL, Location},
 };
 
 #[derive(Debug)]
@@ -58,63 +58,52 @@ impl Plan {
     ) -> Result<Self> {
         ensure!(!selected.is_empty(), "no deployment hosts selected");
         let arguments = build_arguments(config, project, cli)?;
+        // Resolved once when the opt-in local installation is selected: the
+        // Cargo root is both that job's --root and its install directory.
+        // Validation reserves the implicit builder for the host named `local`.
+        let cargo_root = (config.local.enabled && selected.contains(LOCAL))
+            .then(|| cargo_root(config))
+            .transpose()?;
         let mut jobs: BTreeMap<&str, Job> = BTreeMap::new();
         for name in selected {
             let host = &config.hosts[name];
-            let job = jobs.entry(&host.builder).or_insert_with(|| {
-                let builder = &config.builders[&host.builder];
-                let mut command = builder.command();
-                command.extend_from_slice(&arguments);
-                if let Some(target) = &builder.target {
-                    command.extend(["--target".into(), target.clone()]);
+            let job = match jobs.entry(host.builder.as_str()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let install_root =
+                        cargo_root.as_deref().filter(|_| host.builder == LOCAL);
+                    entry.insert(match install_root {
+                        Some(root) => {
+                            cargo_install_job(config, project, cli, root)?
+                        }
+                        None => build_job(
+                            config,
+                            &host.builder,
+                            project,
+                            &arguments,
+                        ),
+                    })
                 }
-                let directory =
-                    builder_directory(config, &host.builder, &project.id);
-                Job {
-                    name: host.builder.clone(),
-                    operation: Operation::Build,
-                    location: builder.location(),
-                    target: builder.target.clone(),
-                    command,
-                    directory,
-                    destinations: vec![],
-                }
-            });
+            };
             let location = host.location(name);
-            let directory = host.install_dir(&config.defaults);
-            let directory = match location {
-                Location::Local => Some(install::local_directory(directory)?),
-                Location::Remote(_) => directory.map(Path::to_path_buf),
+            let configured = host.install_dir(&config.defaults);
+            let directory = match (job.operation, &location) {
+                // Cargo installs into its own root for the local job.
+                (Operation::CargoInstall, _) => {
+                    cargo_root.as_ref().map(|root| root.join("bin"))
+                }
+                (Operation::Build, Location::Local) => {
+                    Some(install::local_directory(configured)?)
+                }
+                (Operation::Build, Location::Remote(_)) => {
+                    configured.map(Path::to_path_buf)
+                }
             };
             job.destinations.push(Destination {
                 name: name.clone(),
                 location,
                 directory,
             });
-        }
-        if config.local.enabled
-            && let Some(job) = jobs.get_mut("local")
-        {
-            job.operation = Operation::CargoInstall;
-            let package_dir = project
-                .manifest
-                .parent()
-                .context("package manifest has no parent directory")?;
-            let root =
-                std::path::absolute(config::local_path(&config.local.root)?)?;
-            job.command = vec![
-                "cargo".into(),
-                "install".into(),
-                "--path".into(),
-                package_dir
-                    .to_str()
-                    .context("package path must be UTF-8")?
-                    .into(),
-                "--root".into(),
-                root.to_str().context("local root must be UTF-8")?.into(),
-            ];
-            job.command.extend(cargo_arguments(config, project, cli)?);
-            job.destinations[0].directory = Some(root.join("bin"));
         }
         Ok(Self {
             jobs: jobs.into_values().collect(),
@@ -180,6 +169,72 @@ impl Plan {
             }
         }
     }
+}
+
+/// One ordinary build on one configured builder.
+fn build_job(
+    config: &Config,
+    name: &str,
+    project: &Project,
+    arguments: &[String],
+) -> Job {
+    let builder = &config.builders[name];
+    let mut command = builder.command();
+    command.extend_from_slice(arguments);
+    if let Some(target) = &builder.target {
+        command.extend(["--target".into(), target.clone()]);
+    }
+    Job {
+        name: name.to_owned(),
+        operation: Operation::Build,
+        location: builder.location(),
+        target: builder.target.clone(),
+        command,
+        directory: builder_directory(config, name, &project.id),
+        destinations: vec![],
+    }
+}
+
+/// `cargo install` performs both the build and the installation for the
+/// opt-in local destination, so it replaces the ordinary build command.
+fn cargo_install_job(
+    config: &Config,
+    project: &Project,
+    cli: &Cli,
+    root: &Path,
+) -> Result<Job> {
+    let package = project
+        .manifest
+        .parent()
+        .context("package manifest has no parent directory")?;
+    let mut command = vec![
+        "cargo".into(),
+        "install".into(),
+        "--path".into(),
+        package
+            .to_str()
+            .context("package path must be UTF-8")?
+            .into(),
+        "--root".into(),
+        root.to_str().context("local root must be UTF-8")?.into(),
+    ];
+    command.extend(cargo_arguments(config, project, cli)?);
+    Ok(Job {
+        name: LOCAL.to_owned(),
+        operation: Operation::CargoInstall,
+        location: Location::Local,
+        target: None,
+        command,
+        directory: builder_directory(config, LOCAL, &project.id),
+        destinations: vec![],
+    })
+}
+
+/// The absolute Cargo installation root for the opt-in local destination.
+fn cargo_root(config: &Config) -> Result<PathBuf> {
+    let root = config::local_path(&config.local.root)?;
+    std::path::absolute(&root)
+        .with_context(|| format!("resolve local root {}", root.display()))
 }
 
 pub fn builder_directory(config: &Config, name: &str, id: &str) -> PathBuf {
